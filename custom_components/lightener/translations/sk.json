@@ -21,16 +21,19 @@
         "title": "Konfigurovať \"{light_name}\"",
         "description": "Current brightness: {current_brightness}",
         "data": {
-          "brightness": "Mapovanie jasu"
+          "brightness": "Mapovanie jasu",
+          "color_calibration": "Kalibrácia farieb (JSON)"
         },
         "data_description": {
-          "brightness": "Zoznam, ktorý mapuje jas tohto svetla, keď Lightener dosiahne určité úrovne jasu. Každý riadok má formát (Lightener jas %): (Kontrolovaný jas svetla %). Napríklad, \"60:100\" určuje, keď Lightener dosiahne jas 60 %, \"{light_name}\" dosiahne 100% jas"
+          "brightness": "Zoznam, ktorý mapuje jas tohto svetla, keď Lightener dosiahne určité úrovne jasu. Každý riadok má formát (Lightener jas %): (Kontrolovaný jas svetla %). Napríklad, \"60:100\" určuje, keď Lightener dosiahne jas 60 %, \"{light_name}\" dosiahne 100% jas",
+          "color_calibration": "Voliteľný JSON, ktorý kalibruje výstup farieb pre \"{light_name}\". Podporuje color_temp (mapovanie v Kelvinoch) a rgb (mapovanie po kanáloch R/G/B). Príklad: {\"color_temp\": {\"2700\": \"2550\", \"6500\": \"6350\"}, \"rgb\": {\"r\": {\"0\": \"0\", \"255\": \"242\"}, \"g\": {\"0\": \"0\", \"255\": \"255\"}, \"b\": {\"0\": \"0\", \"255\": \"230\"}}}"
         }
       }
     },
     "error": {
       "controlled_entities_empty": "Vyberte aspoň jedno svetlo",
-      "invalid_brightness": "Neplatná konfigurácia mapovania jasu \"{error_entry}\". Každý riadok musí mať formát \"(číslo od 1 do 100): (číslo od 0 do 100)\". Napríklad, \"40:100\""
+      "invalid_brightness": "Neplatná konfigurácia mapovania jasu \"{error_entry}\". Každý riadok musí mať formát \"(číslo od 1 do 100): (číslo od 0 do 100)\". Napríklad, \"40:100\"",
+      "invalid_color_calibration": "Neplatný JSON kalibrácie farieb: {error_detail}"
     }
   },
   "options": {
@@ -45,16 +48,19 @@
         "title": "Konfigurovať \"{light_name}\"",
         "description": "Current brightness: {current_brightness}",
         "data": {
-          "brightness": "Mapovanie jasu"
+          "brightness": "Mapovanie jasu",
+          "color_calibration": "Kalibrácia farieb (JSON)"
         },
         "data_description": {
-          "brightness": "Zoznam, ktorý mapuje jas tohto svetla, keď Lightener dosiahne určité úrovne jasu. Každý riadok má formát (Jas Lightener %): (Kontrolovaný jas svetla %). Napríklad, \"60:100\" určuje, že keď Lightener dosiahne jas 60 %, \"{light_name}\" dosiahne 100% jas"
+          "brightness": "Zoznam, ktorý mapuje jas tohto svetla, keď Lightener dosiahne určité úrovne jasu. Každý riadok má formát (Jas Lightener %): (Kontrolovaný jas svetla %). Napríklad, \"60:100\" určuje, že keď Lightener dosiahne jas 60 %, \"{light_name}\" dosiahne 100% jas",
+          "color_calibration": "Voliteľný JSON, ktorý kalibruje výstup farieb pre \"{light_name}\". Podporuje color_temp (mapovanie v Kelvinoch) a rgb (mapovanie po kanáloch R/G/B). Príklad: {\"color_temp\": {\"2700\": \"2550\", \"6500\": \"6350\"}, \"rgb\": {\"r\": {\"0\": \"0\", \"255\": \"242\"}, \"g\": {\"0\": \"0\", \"255\": \"255\"}, \"b\": {\"0\": \"0\", \"255\": \"230\"}}}"
         }
       }
     },
     "error": {
       "controlled_entities_empty": "Vyberte aspoň jedno svetlo",
-      "invalid_brightness": "Neplatná konfigurácia mapovania jasu \"{error_entry}\". Každý riadok musí mať formát \"(číslo od 1 do 100): (číslo od 0 do 100)\". Napríklad, \"40:100\""
+      "invalid_brightness": "Neplatná konfigurácia mapovania jasu \"{error_entry}\". Každý riadok musí mať formát \"(číslo od 1 do 100): (číslo od 0 do 100)\". Napríklad, \"40:100\"",
+      "invalid_color_calibration": "Neplatný JSON kalibrácie farieb: {error_detail}"
     }
   }
 }

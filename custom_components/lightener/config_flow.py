@@ -1,5 +1,6 @@
 """The config flow for Lightener."""
 
+import json
 import re
 from typing import Any
 
@@ -15,7 +16,7 @@ from homeassistant.helpers.entity_registry import (
 from homeassistant.helpers.selector import selector
 from homeassistant.util.color import brightness_to_value
 
-from .const import DOMAIN, TYPE_DIMMABLE, TYPE_ONOFF
+from .const import CONF_COLOR_CALIBRATION, DOMAIN, TYPE_DIMMABLE, TYPE_ONOFF
 from .util import get_light_type
 
 
@@ -24,7 +25,7 @@ class LightenerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     # The schema version of the entries that it creates.
     # Home Assistant will call the migrate method if the version changes.
-    VERSION = 2
+    VERSION = 3
 
     def __init__(self) -> None:
         """Initialize options flow."""
@@ -146,9 +147,9 @@ class LightenerFlow:
             )
 
         if user_input is not None:
-            controlled_entities = self.local_data[
-                "controlled_entities"
-            ] = user_input.get("controlled_entities")
+            controlled_entities = self.local_data["controlled_entities"] = (
+                user_input.get("controlled_entities")
+            )
 
             if not controlled_entities:
                 errors["controlled_entities"] = "controlled_entities_empty"
@@ -187,6 +188,7 @@ class LightenerFlow:
         """Manage the configuration for each controlled light."""
 
         brightness = ""
+        color_calibration = ""
         placeholders = {}
         errors = {}
 
@@ -211,10 +213,48 @@ class LightenerFlow:
                 break
 
             if len(errors) == 0:
+                # Parse color calibration JSON if provided.
+                color_cal_data = {}
+                color_cal_input = user_input.get("color_calibration", "").strip()
+                if color_cal_input:
+                    try:
+                        color_cal_data = json.loads(color_cal_input)
+                        if not isinstance(color_cal_data, dict):
+                            raise ValueError("Must be a JSON object")
+                        # Validate structure
+                        for key in color_cal_data:
+                            if key not in ("color_temp", "rgb"):
+                                errors["color_calibration"] = (
+                                    "invalid_color_calibration"
+                                )
+                                placeholders["error_detail"] = f"Unknown key: {key}"
+                                break
+                        if "rgb" in color_cal_data and not errors:
+                            rgb = color_cal_data["rgb"]
+                            if not isinstance(rgb, dict):
+                                errors["color_calibration"] = (
+                                    "invalid_color_calibration"
+                                )
+                                placeholders["error_detail"] = "rgb must be an object"
+                            else:
+                                for ch in rgb:
+                                    if ch not in ("r", "g", "b"):
+                                        errors["color_calibration"] = (
+                                            "invalid_color_calibration"
+                                        )
+                                        placeholders["error_detail"] = (
+                                            f"Unknown RGB channel: {ch}"
+                                        )
+                                        break
+                    except (json.JSONDecodeError, ValueError) as ex:
+                        errors["color_calibration"] = "invalid_color_calibration"
+                        placeholders["error_detail"] = str(ex)
+
+            if len(errors) == 0:
                 entities: dict = self.data.get(CONF_ENTITIES)
-                entities.get(self.local_data.get("current_light"))[
-                    CONF_BRIGHTNESS
-                ] = brightness
+                current_light_data = entities.get(self.local_data.get("current_light"))
+                current_light_data[CONF_BRIGHTNESS] = brightness
+                current_light_data[CONF_COLOR_CALIBRATION] = color_cal_data
 
                 if len(controlled_entities):
                     return await self.async_step_light_configuration()
@@ -233,38 +273,42 @@ class LightenerFlow:
         current_brightness = (
             state.attributes.get("brightness", 0)
             if light_type == TYPE_DIMMABLE
-            else 255
-            if light_type == TYPE_ONOFF and state.state == "on"
-            else 0
+            else 255 if light_type == TYPE_ONOFF and state.state == "on" else 0
         )
 
         placeholders["current_brightness"] = (
             f"{round(brightness_to_value((1, 100), current_brightness))}%"
             if current_brightness
-            else "?"
-            if state.state == "on"
-            else "off"
+            else "?" if state.state == "on" else "off"
         )
 
         if user_input is None:
             # Load the previously configured data.
             if self.config_entry is not None:
-                brightness = (
-                    self.config_entry.data.get(CONF_ENTITIES, {})
-                    .get(light, {})
-                    .get(CONF_BRIGHTNESS, {})
+                light_data = self.config_entry.data.get(CONF_ENTITIES, {}).get(
+                    light, {}
                 )
 
+                brightness = light_data.get(CONF_BRIGHTNESS, {})
                 brightness = "\n".join(
                     [(str(key) + ": " + str(brightness[key])) for key in brightness]
                 )
+
+                color_cal_saved = light_data.get(CONF_COLOR_CALIBRATION, {})
+                if color_cal_saved:
+                    color_calibration = json.dumps(color_cal_saved, indent=2)
         else:
             brightness = user_input["brightness"]
+            color_calibration = user_input.get("color_calibration", "")
 
         schema = {
             vol.Optional(
                 "brightness", description={"suggested_value": brightness}
-            ): selector({"template": {}})
+            ): selector({"template": {}}),
+            vol.Optional(
+                "color_calibration",
+                description={"suggested_value": color_calibration},
+            ): selector({"template": {}}),
         }
 
         return self.flow_handler.async_show_form(

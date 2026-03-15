@@ -45,7 +45,14 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
     if version is None or version == 1:
         new_data = await async_migrate_data(data, version)
 
-        hass.config_entries.async_update_entry(config_entry, data=new_data, version=2)
+        hass.config_entries.async_update_entry(config_entry, data=new_data, version=3)
+
+        return True
+
+    if version == 2:
+        new_data = await async_migrate_data(data, version)
+
+        hass.config_entries.async_update_entry(config_entry, data=new_data, version=3)
 
         return True
 
@@ -71,8 +78,17 @@ async def async_migrate_data(
             new_data["friendly_name"] = data["friendly_name"]
 
         for entity, brightness in data.get("entities", {}).items():
-            new_data.get("entities")[entity] = {"brightness": brightness}
+            new_data.get("entities")[entity] = {
+                "brightness": brightness,
+                "color_calibration": {},
+            }
 
+        return new_data
+
+    if version == 2:
+        new_data = dict(data)
+        for entity_data in new_data.get("entities", {}).values():
+            entity_data.setdefault("color_calibration", {})
         return new_data
 
     # Otherwise return a copy of the data.

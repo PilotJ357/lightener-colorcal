@@ -12,6 +12,9 @@ import voluptuous as vol
 from homeassistant.components.group.light import FORWARDED_ATTRIBUTES, LightGroup
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
+    ATTR_COLOR_TEMP,
+    ATTR_COLOR_TEMP_KELVIN,
+    ATTR_RGB_COLOR,
     ATTR_TRANSITION,
     ColorMode,
 )
@@ -35,7 +38,7 @@ from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.util.color import value_to_brightness
 
 from . import async_migrate_data, async_migrate_entry
-from .const import DOMAIN, TYPE_ONOFF
+from .const import CONF_COLOR_CALIBRATION, DOMAIN, TYPE_ONOFF
 from .util import get_light_type
 
 _LOGGER = logging.getLogger(__name__)
@@ -270,6 +273,25 @@ class LightenerLight(LightGroup):
                     if brightness is not None:
                         entity_data[ATTR_BRIGHTNESS] = entity_brightness
 
+                    # Apply per-entity color calibration.
+                    if ATTR_COLOR_TEMP_KELVIN in entity_data:
+                        entity_data[ATTR_COLOR_TEMP_KELVIN] = (
+                            entity.translate_color_temp(
+                                entity_data[ATTR_COLOR_TEMP_KELVIN]
+                            )
+                        )
+                    if ATTR_COLOR_TEMP in entity_data:
+                        # Convert mireds to kelvin, calibrate, convert back.
+                        kelvin = 1000000 / entity_data[ATTR_COLOR_TEMP]
+                        calibrated_kelvin = entity.translate_color_temp(kelvin)
+                        entity_data[ATTR_COLOR_TEMP] = round(
+                            1000000 / calibrated_kelvin
+                        )
+                    if ATTR_RGB_COLOR in entity_data:
+                        entity_data[ATTR_RGB_COLOR] = entity.translate_rgb(
+                            *entity_data[ATTR_RGB_COLOR]
+                        )
+
                 # Set the proper entity ID.
                 entity_data[ATTR_ENTITY_ID] = entity.entity_id
 
@@ -386,9 +408,7 @@ class LightenerLight(LightGroup):
             self._attr_brightness = (
                 self._prefered_brightness
                 if is_lightener_change
-                else current_brightness
-                if self.is_on or was_off
-                else None
+                else current_brightness if self.is_on or was_off else None
             )
 
         _LOGGER.debug(
@@ -439,6 +459,22 @@ class LightenerControlledLight:
             self.to_lightener_levels
         )
 
+        # Build color calibration maps from config.
+        color_cal = config.get(CONF_COLOR_CALIBRATION, {})
+
+        # Color temperature map: requested Kelvin → corrected Kelvin
+        self.color_temp_map = create_value_map(
+            color_cal.get("color_temp", {}),
+            default_min=1800,
+            default_max=6500,
+        )
+
+        # Per-channel RGB maps: requested 0-255 → corrected 0-255
+        rgb_cal = color_cal.get("rgb", {})
+        self.rgb_r_map = create_value_map(rgb_cal.get("r", {}))
+        self.rgb_g_map = create_value_map(rgb_cal.get("g", {}))
+        self.rgb_b_map = create_value_map(rgb_cal.get("b", {}))
+
     @property
     def type(self) -> str | None:
         """The entity type."""
@@ -471,6 +507,25 @@ class LightenerControlledLight:
 
         return levels
 
+    def translate_color_temp(self, kelvin: int) -> int:
+        """Translate a requested color temperature to the calibrated value for this light."""
+        if self.color_temp_map is None:
+            return kelvin
+        kelvin = int(kelvin)
+        # Clamp to map range
+        kelvin = max(min(kelvin, max(self.color_temp_map)), min(self.color_temp_map))
+        return self.color_temp_map.get(kelvin, kelvin)
+
+    def translate_rgb(self, r: int, g: int, b: int) -> tuple[int, int, int]:
+        """Translate requested RGB values to calibrated values for this light."""
+        if self.rgb_r_map is not None:
+            r = self.rgb_r_map.get(max(0, min(255, int(r))), r)
+        if self.rgb_g_map is not None:
+            g = self.rgb_g_map.get(max(0, min(255, int(g))), g)
+        if self.rgb_b_map is not None:
+            b = self.rgb_b_map.get(max(0, min(255, int(b))), b)
+        return (r, g, b)
+
 
 def translate_config_to_brightness(config: dict) -> dict:
     """Create a copy of config converting the 0-100 range to 1-255.
@@ -479,9 +534,9 @@ def translate_config_to_brightness(config: dict) -> dict:
     """
 
     return {
-        value_to_brightness((1, 100), int(k)): 0
-        if int(v) == 0
-        else value_to_brightness((1, 100), int(v))
+        value_to_brightness((1, 100), int(k)): (
+            0 if int(v) == 0 else value_to_brightness((1, 100), int(v))
+        )
         for k, v in config.items()
     }
 
@@ -571,6 +626,44 @@ def create_reverse_brightness_map_on_off(reverse_map: dict) -> dict:
     return reverse_map_on_off
 
 
+def create_value_map(
+    config: dict, default_min: int = 0, default_max: int = 255
+) -> dict | None:
+    """Create a mapping from input values to output values with linear interpolation.
+
+    Config is a dict of string pairs {"input": "output", ...}.
+    Returns None if config is empty.
+    Returns a dict mapping every integer in [default_min, default_max] to its interpolated output.
+    """
+    if not config:
+        return None
+
+    # Convert string keys/values to int pairs
+    points = {int(k): int(v) for k, v in config.items()}
+
+    # Ensure endpoints exist
+    points.setdefault(default_min, default_min)
+    points.setdefault(default_max, default_max)
+
+    # Sort by input value
+    sorted_points = sorted(points.items())
+
+    # Build full map via interpolation
+    value_map = {}
+    for i in range(len(sorted_points)):
+        if i == 0:
+            value_map[sorted_points[0][0]] = sorted_points[0][1]
+            continue
+        start_in, start_out = sorted_points[i - 1]
+        end_in, end_out = sorted_points[i]
+        for j in range(start_in, end_in + 1):
+            value_map[j] = scale_ranged_value_to_int_range(
+                (start_in, end_in), (start_out, end_out), j
+            )
+
+    return value_map
+
+
 def scale_ranged_value_to_int_range(
     source_range: tuple[float, float],
     target_range: tuple[float, float],
@@ -579,8 +672,8 @@ def scale_ranged_value_to_int_range(
     """Scale a value from one range to another and return an integer."""
 
     # Unpack the original and target ranges
-    (a, b) = source_range
-    (c, d) = target_range
+    a, b = source_range
+    c, d = target_range
 
     # Calculate the conversion
     y = c + ((value - a) * (d - c)) / (b - a)

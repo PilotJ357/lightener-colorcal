@@ -126,8 +126,57 @@ async def test_migrate_entry_v1(hass: HomeAssistant) -> None:
     assert update_mock.call_args.kwargs.get("data") == {
         "friendly_name": "Test",
         "entities": {
-            "light.test1": {"brightness": {"10": "20", "30": "40"}},
-            "light.test2": {"brightness": {"50": "60", "70": "80"}},
+            "light.test1": {
+                "brightness": {"10": "20", "30": "40"},
+                "color_calibration": {},
+            },
+            "light.test2": {
+                "brightness": {"50": "60", "70": "80"},
+                "color_calibration": {},
+            },
+        },
+    }
+
+
+async def test_migrate_entry_v2(hass: HomeAssistant) -> None:
+    """Test migration from v2 to v3 adds color_calibration to each entity."""
+
+    config_v2 = {
+        "friendly_name": "Test",
+        "entities": {
+            "light.test1": {"brightness": {"10": "20"}},
+            "light.test2": {"brightness": {"30": "40"}},
+        },
+    }
+
+    config_entry = ConfigEntry(
+        version=2,
+        minor_version=2,
+        title="lightener",
+        domain=DOMAIN,
+        data=config_v2,
+        source="user",
+        unique_id=None,
+        options=None,
+        discovery_keys=[],
+        subentries_data={},
+    )
+
+    with patch.object(hass.config_entries, "async_update_entry") as update_mock:
+        assert await async_migrate_entry(hass, config_entry) is True
+
+    assert update_mock.call_count == 1
+    assert update_mock.call_args.kwargs.get("data") == {
+        "friendly_name": "Test",
+        "entities": {
+            "light.test1": {
+                "brightness": {"10": "20"},
+                "color_calibration": {},
+            },
+            "light.test2": {
+                "brightness": {"30": "40"},
+                "color_calibration": {},
+            },
         },
     }
 

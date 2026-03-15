@@ -14,7 +14,9 @@ from custom_components.lightener.light import LightenerLight
 
 
 @pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):  # pylint: disable=unused-argument
+def auto_enable_custom_integrations(
+    enable_custom_integrations,
+):  # pylint: disable=unused-argument
     """Enable custom integrations for all tests."""
     yield
 
@@ -55,17 +57,26 @@ async def create_lightener(
 ) -> Callable[[str, dict], LightenerLight]:
     """Create a function used to create Lightners."""
 
-    async def creator(name: str | None = None, config: dict | None = None) -> str:
-        entry = MockConfigEntry(
-            domain="lightener",
-            unique_id=str(uuid4()),
-            data={
-                "friendly_name": name or "Test",
-                "entities": {"light.test1": {}},
-            }
-            if config is None
-            else config,
-        )
+    async def creator(
+        name: str | None = None,
+        config: dict | None = None,
+        version: int | None = None,
+    ) -> str:
+        kwargs = {
+            "domain": "lightener",
+            "unique_id": str(uuid4()),
+            "data": (
+                {
+                    "friendly_name": name or "Test",
+                    "entities": {"light.test1": {}},
+                }
+                if config is None
+                else config
+            ),
+        }
+        if version is not None:
+            kwargs["version"] = version
+        entry = MockConfigEntry(**kwargs)
         entry.add_to_hass(hass)
 
         assert await hass.config_entries.async_setup(entry.entry_id)

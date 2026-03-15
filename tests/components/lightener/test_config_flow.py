@@ -62,7 +62,9 @@ async def test_config_flow_steps(hass: HomeAssistant) -> None:
     assert result["title"] == "Test Name"
     assert result["data"] == {
         CONF_FRIENDLY_NAME: "Test Name",
-        CONF_ENTITIES: {"light.test1": {CONF_BRIGHTNESS: {"10": "20"}}},
+        CONF_ENTITIES: {
+            "light.test1": {CONF_BRIGHTNESS: {"10": "20"}, "color_calibration": {}}
+        },
     }
 
 
@@ -111,7 +113,9 @@ async def test_options_flow_steps(hass: HomeAssistant) -> None:
     assert result["data"] == {}
 
     assert dict(entry.data) == {
-        CONF_ENTITIES: {"light.test1": {CONF_BRIGHTNESS: {"50": "60"}}}
+        CONF_ENTITIES: {
+            "light.test1": {CONF_BRIGHTNESS: {"50": "60"}, "color_calibration": {}}
+        }
     }
 
     assert entry.options == {}
@@ -249,6 +253,64 @@ async def test_step_light_configuration_brightness_validation(
     await assert_value(True, "50 :60")
     await assert_value(True, "50 :60\n   10: 20    \n30:40")
     await assert_value(True, "")
+
+
+async def test_step_light_configuration_color_calibration_validation(
+    hass: HomeAssistant,
+) -> None:
+    """Test the input validation of the color calibration field."""
+
+    async def assert_color_cal(must_pass, value):
+        result = await hass.config_entries.flow.async_init(
+            const.DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"name": "Test Name"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            user_input={"controlled_entities": ["light.test1"]},
+        )
+
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            user_input={"brightness": "50:60", "color_calibration": value},
+        )
+
+        if must_pass:
+            assert result["type"] == "create_entry", (
+                f"Expected pass but got error: "
+                f"{result.get('description_placeholders', {}).get('error_detail', '?')}"
+            )
+        else:
+            assert (
+                result["errors"].get("color_calibration") == "invalid_color_calibration"
+            ), f"Expected error for: {value}"
+
+    # Invalid JSON
+    await assert_color_cal(False, "not json")
+    await assert_color_cal(False, "{bad")
+
+    # Not an object
+    await assert_color_cal(False, '"string"')
+    await assert_color_cal(False, "[1,2,3]")
+
+    # Unknown keys
+    await assert_color_cal(False, '{"unknown_key": {}}')
+
+    # Invalid rgb structure
+    await assert_color_cal(False, '{"rgb": "not_an_object"}')
+    await assert_color_cal(False, '{"rgb": {"x": {}}}')
+
+    # Valid cases
+    await assert_color_cal(True, "")
+    await assert_color_cal(True, "{}")
+    await assert_color_cal(True, '{"color_temp": {"2700": "2550"}}')
+    await assert_color_cal(True, '{"rgb": {"r": {"0": "0", "255": "240"}}}')
+    await assert_color_cal(
+        True,
+        '{"color_temp": {"2700": "2550"}, "rgb": {"r": {}, "g": {}, "b": {}}}',
+    )
 
 
 def get_default(form: FlowResult, key: str) -> Any:
