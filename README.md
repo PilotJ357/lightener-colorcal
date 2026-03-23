@@ -1,4 +1,6 @@
-# Lightener
+# Lightener (Color Calibration Fork)
+
+> **Note:** This fork of [fredck/lightener](https://github.com/fredck/lightener) with experimental color calibration features was entirely AI coded. Use at your own risk. I only really went through the effort of getting it working and may not work on your HA. If you're looking for the original Lightener integration, please visit the upstream repository.
 
 [![GitHub Release][releases-shield]][releases]
 [![hacs][hacsbadge]][hacs]
@@ -95,6 +97,5 @@ Have fun!
 
 [hacs]: https://github.com/hacs/integration
 [hacsbadge]: https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=for-the-badge
-
 [releases-shield]: https://img.shields.io/github/release/fredck/lightener.svg?style=for-the-badge
 [releases]: https://github.com/fredck/lightener/releases
