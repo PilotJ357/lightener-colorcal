@@ -12,7 +12,6 @@ import voluptuous as vol
 from homeassistant.components.group.light import FORWARDED_ATTRIBUTES, LightGroup
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
-    ATTR_COLOR_TEMP,
     ATTR_COLOR_TEMP_KELVIN,
     ATTR_RGB_COLOR,
     ATTR_TRANSITION,
@@ -280,13 +279,11 @@ class LightenerLight(LightGroup):
                                 entity_data[ATTR_COLOR_TEMP_KELVIN]
                             )
                         )
-                    if ATTR_COLOR_TEMP in entity_data:
+                    if "color_temp" in entity_data:
                         # Convert mireds to kelvin, calibrate, convert back.
-                        kelvin = 1000000 / entity_data[ATTR_COLOR_TEMP]
+                        kelvin = 1000000 / entity_data["color_temp"]
                         calibrated_kelvin = entity.translate_color_temp(kelvin)
-                        entity_data[ATTR_COLOR_TEMP] = round(
-                            1000000 / calibrated_kelvin
-                        )
+                        entity_data["color_temp"] = round(1000000 / calibrated_kelvin)
                     if ATTR_RGB_COLOR in entity_data:
                         entity_data[ATTR_RGB_COLOR] = entity.translate_rgb(
                             *entity_data[ATTR_RGB_COLOR]
