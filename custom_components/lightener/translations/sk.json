@@ -26,7 +26,7 @@
         },
         "data_description": {
           "brightness": "Zoznam, ktorý mapuje jas tohto svetla, keď Lightener dosiahne určité úrovne jasu. Každý riadok má formát (Lightener jas %): (Kontrolovaný jas svetla %). Napríklad, \"60:100\" určuje, keď Lightener dosiahne jas 60 %, \"{light_name}\" dosiahne 100% jas",
-          "color_calibration": "Voliteľný JSON, ktorý kalibruje výstup farieb pre \"{light_name}\". Podporuje color_temp (mapovanie v Kelvinoch) a rgb (mapovanie po kanáloch R/G/B). Príklad: {\"color_temp\": {\"2700\": \"2550\", \"6500\": \"6350\"}, \"rgb\": {\"r\": {\"0\": \"0\", \"255\": \"242\"}, \"g\": {\"0\": \"0\", \"255\": \"255\"}, \"b\": {\"0\": \"0\", \"255\": \"230\"}}}"
+          "color_calibration": "Voliteľný JSON, ktorý kalibruje výstup farieb pre \"{light_name}\". Podporuje color_temp (mapovanie v Kelvinoch) a rgb (mapovanie po kanáloch R/G/B). Príklad: {color_calibration_example}"
         }
       }
     },
@@ -53,7 +53,7 @@
         },
         "data_description": {
           "brightness": "Zoznam, ktorý mapuje jas tohto svetla, keď Lightener dosiahne určité úrovne jasu. Každý riadok má formát (Jas Lightener %): (Kontrolovaný jas svetla %). Napríklad, \"60:100\" určuje, že keď Lightener dosiahne jas 60 %, \"{light_name}\" dosiahne 100% jas",
-          "color_calibration": "Voliteľný JSON, ktorý kalibruje výstup farieb pre \"{light_name}\". Podporuje color_temp (mapovanie v Kelvinoch) a rgb (mapovanie po kanáloch R/G/B). Príklad: {\"color_temp\": {\"2700\": \"2550\", \"6500\": \"6350\"}, \"rgb\": {\"r\": {\"0\": \"0\", \"255\": \"242\"}, \"g\": {\"0\": \"0\", \"255\": \"255\"}, \"b\": {\"0\": \"0\", \"255\": \"230\"}}}"
+          "color_calibration": "Voliteľný JSON, ktorý kalibruje výstup farieb pre \"{light_name}\". Podporuje color_temp (mapovanie v Kelvinoch) a rgb (mapovanie po kanáloch R/G/B). Príklad: {color_calibration_example}"
         }
       }
     },

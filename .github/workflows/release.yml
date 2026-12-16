@@ -14,35 +14,50 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
 jobs:
   release:
     name: "Release"
     runs-on: "ubuntu-latest"
     permissions:
-      contents: write
+      contents: write # upload the ZIP to the release
     env:
+      # Untrusted text is only ever read from env, never templated into scripts.
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
+      - name: "Validate tag"
+        shell: "bash"
+        run: |
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-colorcal)?$ ]]; then
+            echo "::error::Unexpected tag format: ${TAG}"
+            exit 1
+          fi
+
       - name: "Checkout the repository"
-        uses: "actions/checkout@v4"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
 
       - name: "Adjust version number"
         shell: "bash"
         run: |
           # Tags look like v2.5.1-colorcal; manifest needs a plain version (2.5.1).
           VERSION="${TAG#v}"
-          VERSION="${VERSION%-colorcal}"
+          export VERSION="${VERSION%-colorcal}"
           echo "Manifest version: ${VERSION}"
-          yq -i -o json ".version=\"${VERSION}\"" \
-            "${{ github.workspace }}/custom_components/lightener/manifest.json"
+          yq -i -o json '.version = strenv(VERSION)' \
+            "${GITHUB_WORKSPACE}/custom_components/lightener/manifest.json"
 
       - name: "ZIP the integration directory"
         shell: "bash"
         run: |
-          cd "${{ github.workspace }}/custom_components/lightener"
+          cd "${GITHUB_WORKSPACE}/custom_components/lightener"
           zip lightener.zip -r ./ -x '*__pycache__*'
+          sha256sum lightener.zip | tee -a "${GITHUB_STEP_SUMMARY}"
 
       - name: "Upload the ZIP file to the release"
         shell: "bash"
@@ -50,5 +65,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${TAG}" \
-            "${{ github.workspace }}/custom_components/lightener/lightener.zip" \
-            --clobber --repo "${{ github.repository }}"
+            "${GITHUB_WORKSPACE}/custom_components/lightener/lightener.zip" \
+            --clobber --repo "${GITHUB_REPOSITORY}"
