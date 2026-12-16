@@ -19,6 +19,19 @@ from homeassistant.util.color import brightness_to_value
 from .const import CONF_COLOR_CALIBRATION, DOMAIN, TYPE_DIMMABLE, TYPE_ONOFF
 from .util import get_light_type
 
+# Passed as a placeholder: literal braces in translation strings are parsed
+# as placeholders and rejected by hassfest.
+COLOR_CALIBRATION_EXAMPLE = json.dumps(
+    {
+        "color_temp": {"2700": "2550", "6500": "6350"},
+        "rgb": {
+            "r": {"0": "0", "255": "242"},
+            "g": {"0": "0", "255": "255"},
+            "b": {"0": "0", "255": "230"},
+        },
+    }
+)
+
 
 class LightenerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Lightener config flow."""
@@ -266,6 +279,7 @@ class LightenerFlow:
         light = self.local_data["current_light"]
         state = self.flow_handler.hass.states.get(light)
         placeholders["light_name"] = state.name
+        placeholders["color_calibration_example"] = COLOR_CALIBRATION_EXAMPLE
 
         light_type = get_light_type(hass=self.flow_handler.hass, entity_id=light)
 

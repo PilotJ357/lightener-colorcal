@@ -26,7 +26,7 @@
         },
         "data_description": {
           "brightness": "Uma lista que mapeia o brilho desta luz quando o Lightener atinge determinados níveis de brilho. Cada linha tem o formato (Brilho do Lightener %): (Brilho da luz controlada %). Por exemplo, \"60:100\" especifica que quando o Lightener atinge 60% de brilho, \"{light_name}\" atingirá 100% de brilho",
-          "color_calibration": "JSON opcional que calibra a saída de cor para \"{light_name}\". Suporta color_temp (mapeamento em Kelvin) e rgb (mapeamento por canal R/G/B). Exemplo: {\"color_temp\": {\"2700\": \"2550\", \"6500\": \"6350\"}, \"rgb\": {\"r\": {\"0\": \"0\", \"255\": \"242\"}, \"g\": {\"0\": \"0\", \"255\": \"255\"}, \"b\": {\"0\": \"0\", \"255\": \"230\"}}}"
+          "color_calibration": "JSON opcional que calibra a saída de cor para \"{light_name}\". Suporta color_temp (mapeamento em Kelvin) e rgb (mapeamento por canal R/G/B). Exemplo: {color_calibration_example}"
         }
       }
     },
@@ -53,7 +53,7 @@
         },
         "data_description": {
           "brightness": "Uma lista que mapeia o brilho desta luz quando o Lightener atinge determinados níveis de brilho. Cada linha tem o formato (Brilho do Lightener %): (Brilho da luz controlada %). Por exemplo, \"60:100\" especifica que quando o Lightener atinge 60% de brilho, \"{light_name}\" atingirá 100% de brilho.",
-          "color_calibration": "JSON opcional que calibra a saída de cor para \"{light_name}\". Suporta color_temp (mapeamento em Kelvin) e rgb (mapeamento por canal R/G/B). Exemplo: {\"color_temp\": {\"2700\": \"2550\", \"6500\": \"6350\"}, \"rgb\": {\"r\": {\"0\": \"0\", \"255\": \"242\"}, \"g\": {\"0\": \"0\", \"255\": \"255\"}, \"b\": {\"0\": \"0\", \"255\": \"230\"}}}"
+          "color_calibration": "JSON opcional que calibra a saída de cor para \"{light_name}\". Suporta color_temp (mapeamento em Kelvin) e rgb (mapeamento por canal R/G/B). Exemplo: {color_calibration_example}"
         }
       }
     },

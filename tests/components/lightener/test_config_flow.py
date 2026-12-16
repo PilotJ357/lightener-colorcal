@@ -12,7 +12,10 @@ from homeassistant.helpers.entity_registry import async_get as async_get_entity_
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.lightener import const
-from custom_components.lightener.config_flow import LightenerConfigFlow
+from custom_components.lightener.config_flow import (
+    COLOR_CALIBRATION_EXAMPLE,
+    LightenerConfigFlow,
+)
 
 
 async def test_config_flow_steps(hass: HomeAssistant) -> None:
@@ -49,6 +52,7 @@ async def test_config_flow_steps(hass: HomeAssistant) -> None:
     assert result["description_placeholders"] == {
         "light_name": "test1",
         "current_brightness": "off",
+        "color_calibration_example": COLOR_CALIBRATION_EXAMPLE,
     }
 
     assert get_required(result, "brightness") is False

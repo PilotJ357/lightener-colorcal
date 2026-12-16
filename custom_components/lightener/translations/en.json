@@ -26,7 +26,7 @@
         },
         "data_description": {
           "brightness": "A list that maps the brightness of this light when the Lightener reaches certain brightness levels. Each line has the format (Lightener brightness %): (Controlled light brightness %). For example, \"60:100\" specifies that when the Lightener reaches 60% brightness, \"{light_name}\" will reach 100% brightness",
-          "color_calibration": "Optional JSON that calibrates color output for \"{light_name}\". Supports color_temp (Kelvin mapping) and rgb (per-channel R/G/B mapping). Example: {\"color_temp\": {\"2700\": \"2550\", \"6500\": \"6350\"}, \"rgb\": {\"r\": {\"0\": \"0\", \"255\": \"242\"}, \"g\": {\"0\": \"0\", \"255\": \"255\"}, \"b\": {\"0\": \"0\", \"255\": \"230\"}}}"
+          "color_calibration": "Optional JSON that calibrates color output for \"{light_name}\". Supports color_temp (Kelvin mapping) and rgb (per-channel R/G/B mapping). Example: {color_calibration_example}"
         }
       }
     },
@@ -53,7 +53,7 @@
         },
         "data_description": {
           "brightness": "A list that maps the brightness of this light when the Lightener reaches certain brightness levels. Each line has the format (Lightener brightness %): (Controlled light brightness %). For example, \"60:100\" specifies that when the Lightener reaches 60% brightness, \"{light_name}\" will reach 100% brightness",
-          "color_calibration": "Optional JSON that calibrates color output for \"{light_name}\". Supports color_temp (Kelvin mapping) and rgb (per-channel R/G/B mapping). Example: {\"color_temp\": {\"2700\": \"2550\", \"6500\": \"6350\"}, \"rgb\": {\"r\": {\"0\": \"0\", \"255\": \"242\"}, \"g\": {\"0\": \"0\", \"255\": \"255\"}, \"b\": {\"0\": \"0\", \"255\": \"230\"}}}"
+          "color_calibration": "Optional JSON that calibrates color output for \"{light_name}\". Supports color_temp (Kelvin mapping) and rgb (per-channel R/G/B mapping). Example: {color_calibration_example}"
         }
       }
     },

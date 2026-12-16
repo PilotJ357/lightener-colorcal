@@ -3,27 +3,37 @@ name: "Lint"
 on:
   push:
     branches:
-      - "master"
+      - "main"
   pull_request:
     branches:
-      - "master"
+      - "main"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   ruff:
     name: "Ruff"
     runs-on: "ubuntu-latest"
+    permissions:
+      contents: read
     steps:
-        - name: "Checkout the repository"
-          uses: "actions/checkout@v4"
+      - name: "Checkout the repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-        - name: "Set up Python"
-          uses: actions/setup-python@v5.0.0
-          with:
-            python-version: "3.10"
-            cache: "pip"
+      - name: "Set up Python"
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
 
-        - name: "Install requirements"
-          run: python3 -m pip install -r requirements.txt
+      # Only ruff, hash-locked: no need to pull all of Home Assistant to lint.
+      - name: "Install ruff"
+        run: python3 -m pip install --require-hashes --no-deps -r requirements-lint.txt
 
-        - name: "Run"
-          run: python3 -m ruff check .
+      - name: "Run"
+        run: python3 -m ruff check .
