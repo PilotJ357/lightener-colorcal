@@ -220,7 +220,7 @@ class LightenerFlow:
                     try:
                         color_cal_data = json.loads(color_cal_input)
                         if not isinstance(color_cal_data, dict):
-                            raise ValueError("Must be a JSON object")
+                            raise ValueError("Must be a JSON object")  # noqa: TRY004 - caught below as a form validation error
                         # Validate structure
                         for key in color_cal_data:
                             if key not in ("color_temp", "rgb"):

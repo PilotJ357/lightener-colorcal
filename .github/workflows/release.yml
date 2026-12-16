@@ -4,6 +4,13 @@ on:
   release:
     types:
       - "published"
+  # Lets you rebuild and attach the ZIP to an existing release
+  # (e.g. one where this workflow did not run).
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and attach lightener.zip to (e.g. v2.5.1-colorcal)"
+        required: true
 
 permissions: {}
 
@@ -13,23 +20,35 @@ jobs:
     runs-on: "ubuntu-latest"
     permissions:
       contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
       - name: "Checkout the repository"
         uses: "actions/checkout@v4"
+        with:
+          ref: ${{ env.TAG }}
 
       - name: "Adjust version number"
         shell: "bash"
         run: |
-          yq -i -o json '.version="${{ github.event.release.tag_name }}"' \
+          # Tags look like v2.5.1-colorcal; manifest needs a plain version (2.5.1).
+          VERSION="${TAG#v}"
+          VERSION="${VERSION%-colorcal}"
+          echo "Manifest version: ${VERSION}"
+          yq -i -o json ".version=\"${VERSION}\"" \
             "${{ github.workspace }}/custom_components/lightener/manifest.json"
 
       - name: "ZIP the integration directory"
         shell: "bash"
         run: |
           cd "${{ github.workspace }}/custom_components/lightener"
-          zip lightener.zip -r ./
+          zip lightener.zip -r ./ -x '*__pycache__*'
 
       - name: "Upload the ZIP file to the release"
-        uses: softprops/action-gh-release@v0.1.15
-        with:
-          files: ${{ github.workspace }}/custom_components/lightener/lightener.zip
+        shell: "bash"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${TAG}" \
+            "${{ github.workspace }}/custom_components/lightener/lightener.zip" \
+            --clobber --repo "${{ github.repository }}"

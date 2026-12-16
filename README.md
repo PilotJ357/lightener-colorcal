@@ -97,5 +97,5 @@ Have fun!
 
 [hacs]: https://github.com/hacs/integration
 [hacsbadge]: https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=for-the-badge
-[releases-shield]: https://img.shields.io/github/release/fredck/lightener.svg?style=for-the-badge
-[releases]: https://github.com/fredck/lightener/releases
+[releases-shield]: https://img.shields.io/github/release/PilotJ357/lightener-colorcal.svg?style=for-the-badge
+[releases]: https://github.com/PilotJ357/lightener-colorcal/releases
