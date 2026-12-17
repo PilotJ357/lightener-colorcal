@@ -41,6 +41,14 @@ Simply search for `Lightener` in HACS and easily install it.
 
 Copy the `custom_components/lightener` directory from this repository to `config/custom_components/lightener` in your Home Assistant installation.
 
+### Verifying a release
+
+Each release's `lightener.zip` is built by this repository's GitHub Actions workflow and carries a signed [build attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations). To check that a downloaded ZIP is exactly what the workflow built, using the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify lightener.zip --repo PilotJ357/lightener-colorcal
+```
+
 ## Creating Lightener Lights
 
 After planning how you want your lights to work, it's time to create Lightener (virtual) lights that will control them.
