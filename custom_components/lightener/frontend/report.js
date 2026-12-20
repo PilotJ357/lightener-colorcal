@@ -100,7 +100,12 @@ export function describeAimError(error) {
     case "drifted":
       return {
         title: `The same white looked ${formatPercent(error.change)} different at the end`,
-        help: "The phone moved, or the light of the room changed. The reference has to be read again.",
+        help: "The phone moved, or the light of the room changed. Slow changes count, such as Adaptive Lighting in another lamp. The reference has to be read again.",
+      };
+    case "disturbed":
+      return {
+        title: `Something else turned on ${error.lights.join(", ")}`,
+        help: "Its light spoils the readings. Pause what controls it, such as an automation or Adaptive Lighting, and start again.",
       };
     case "not-on-light":
       if (error.isAlone) {

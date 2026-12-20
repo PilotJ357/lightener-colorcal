@@ -64,6 +64,7 @@ class LightenerCalibrationPanel extends HTMLElement {
     const isFirst = !this._hass;
     this._hass = hass;
     this.updateMenuButton();
+    this.bench?.update(hass);
     if (isFirst) this.load();
   }
 

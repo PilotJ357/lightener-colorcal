@@ -14,6 +14,7 @@ import {
   stepName,
 } from "./report.js";
 import { measureReference, VisitRig } from "./visits.js";
+import { Watch } from "./watch.js";
 
 const LABELS = { reference: "Reference", target: "Target" };
 const TRACE_DOMAIN = 0.4;
@@ -42,6 +43,8 @@ export class Bench {
     Object.assign(this, { hass, plan, results, only, markers, trip, onClose });
     /** The light in the picture, or null if both are. */
     this.role = null;
+    /** The lights that have to stay off. */
+    this.watch = new Watch();
     this.controller = new AbortController();
     this.abortSignal = this.controller.signal;
     this.steps = only
@@ -92,6 +95,12 @@ export class Bench {
     this.onDisconnected = () =>
       this.close("The connection to Home Assistant was lost, so the measurement stopped.");
     hass.connection.addEventListener("disconnected", this.onDisconnected);
+  }
+
+  /** Home Assistant sends new states whenever any of them changes. */
+  update(hass) {
+    this.hass = hass;
+    this.watch.update(hass.states);
   }
 
   async open() {
@@ -159,18 +168,27 @@ export class Bench {
     );
     this.endSession = () => {
       this.endSession = null;
+      this.watch.start([]);
       endSession().catch(() => {});
     };
     if (this.isClosed) {
       this.endSession();
-      return;
     }
+  }
+
+  /** Only the lights being measured may be on. */
+  async turnOffOthers() {
     const away = ROLES.filter((role) => this.role && role !== this.role);
+    const entityIds = [...this.plan.others, ...away.map((role) => this.plan[role].entity_id)];
+    this.watch.start([]);
     await Promise.all(
-      [...others, ...away.map((role) => this.plan[role].entity_id)].map((entity_id) =>
+      entityIds.map((entity_id) =>
         this.hass.callService("light", "turn_off", { entity_id }).catch(() => {}),
       ),
     );
+    if (this.isClosed) return;
+    this.watch.start(entityIds);
+    this.watch.update(this.hass.states);
   }
 
   close(error = null) {
@@ -251,6 +269,8 @@ export class Bench {
     this.comparator.style.setProperty("--rim", "transparent");
     this.step = null;
     this.showHalves(!this.role);
+    await this.turnOffOthers();
+    if (this.isClosed) return;
     await this.sendCues();
     if (this.isClosed) return;
 
@@ -457,6 +477,7 @@ export class Bench {
       signal: this.abortSignal,
       referenceCalibration: this.plan.reference.calibration,
       onReading: (reading) => this.showReading(reading),
+      check: () => this.watch.check(),
     };
     this.rig = this.role
       ? new VisitRig({
@@ -488,6 +509,10 @@ export class Bench {
       if (!(error instanceof AimError)) {
         this.close(error.message || String(error));
         return;
+      }
+      if (error.lights) {
+        const { states } = this.hass;
+        error.lights = error.lights.map((id) => states[id]?.attributes.friendly_name || id);
       }
       const problem = describeAimError(error);
       if (error.kind === "no-lock" || (error.kind === "not-locked" && !isReference)) {

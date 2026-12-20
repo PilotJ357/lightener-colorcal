@@ -136,7 +136,7 @@ Good to know:
 - **Kelvin can't fix a tint.** If a light is pinker or greener than the other one, its Kelvin curve can't correct it. The results say by how much.
 - **Lights with different LEDs** can't match in every color. Two colors that aren't used for the curves check that at the end.
 - The lights go back to how they were when it ends, even if the phone loses its connection. Lights that were off are left off, but they forget the color they had before.
-- Pause whatever else changes these lights meanwhile, such as Adaptive Lighting.
+- Lighteners leave these lights alone meanwhile, whatever asks for it. Pause what controls them directly, or changes any other light of the room, such as Adaptive Lighting. If one of the lights that must stay off turns on, the panel says which one.
 - Whites and colors are saved separately: measuring one again keeps the other.
 - Lights set up in `configuration.yaml` aren't in the panel, as it can't save to that file.
 

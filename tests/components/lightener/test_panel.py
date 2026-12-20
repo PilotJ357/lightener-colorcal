@@ -301,3 +301,57 @@ async def test_no_frontend(hass: HomeAssistant) -> None:
     """Test that the integration works without the frontend."""
     assert await async_setup_component(hass, DOMAIN, {})
     assert "lightener" not in hass.data.get("frontend_panels", {})
+
+
+async def test_lightener_leaves_busy_lights_alone(
+    hass: HomeAssistant, hass_ws_client, lights
+) -> None:
+    """Test that nothing gets through the Lightener to the lights being calibrated."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        data={
+            "friendly_name": "Test",
+            "entities": {"light.on": {"brightness": {}}, "light.off": {}},
+        },
+    )
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    on, off, *_ = lights
+
+    async def control(service: str, **data) -> None:
+        await hass.services.async_call(
+            "light", service, {"entity_id": "light.test", **data}, blocking=True
+        )
+
+    client = await hass_ws_client(hass)
+    session = await send(client, "session", entity_ids=["light.on", "light.off"])
+    calls = len(on.calls)
+
+    await control("turn_on", brightness=10, transition=45)
+    assert len(on.calls) == calls
+    assert off.calls == []
+    await control("turn_off")
+    assert hass.states.get("light.on").state == "on"
+
+    await client.send_json_auto_id(
+        {"type": "unsubscribe_events", "subscription": session["id"]}
+    )
+    await client.receive_json()
+    await hass.async_block_till_done()
+
+    # With only one of them busy, the other one still follows.
+    session = await send(client, "session", entity_ids=["light.off"])
+    await control("turn_on", brightness=10)
+    assert on.calls[-1]["brightness"] == 10
+    assert off.calls == []
+    await control("turn_off", transition=1)
+    assert hass.states.get("light.on").state == "off"
+
+    await client.send_json_auto_id(
+        {"type": "unsubscribe_events", "subscription": session["id"]}
+    )
+    await client.receive_json()
+    await hass.async_block_till_done()
+    await control("turn_on", brightness=10)
+    assert off.calls[-1]["brightness"] == 10

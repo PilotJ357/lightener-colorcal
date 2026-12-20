@@ -47,7 +47,7 @@ from homeassistant.util.color import value_to_brightness
 
 from . import async_migrate_data, async_migrate_entry
 from .calibration import COLOR_CALIBRATION_SCHEMA, ColorCalibration
-from .const import CONF_COLOR_CALIBRATION, DOMAIN, TYPE_ONOFF
+from .const import CONF_COLOR_CALIBRATION, DATA_BUSY, DOMAIN, TYPE_ONOFF
 from .util import get_light_type, scale_ranged_value_to_int_range
 
 _LOGGER = logging.getLogger(__name__)
@@ -226,11 +226,27 @@ class LightenerLight(LightGroup):
 
         return {ColorMode.BRIGHTNESS}
 
+    def _is_busy(self, entity_id: str) -> bool:
+        """Whether a light is being calibrated, so it must be left alone.
+
+        The panel controls the lights directly. Anything that comes through the Lightener
+        at that time, like Adaptive Lighting, would change what is being measured.
+        """
+        return entity_id in self.hass.data.get(DATA_BUSY, ())
+
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Forward the turn_on command to all controlled lights."""
 
         # This is basically a copy of LightGroup::async_turn_on but it has been changed
         # so we can pass different brightness to each light.
+
+        entities = [e for e in self._entities if not self._is_busy(e.entity_id)]
+
+        if self._entities and not entities:
+            _LOGGER.info(
+                "Ignored turning on `%s`: it is being calibrated", self.entity_id
+            )
+            return
 
         # List all attributes we want to forward.
         data = {
@@ -294,7 +310,7 @@ class LightenerLight(LightGroup):
         try:
             with self._freeze():
                 async with asyncio.TaskGroup() as group:
-                    for entity in self._entities:
+                    for entity in entities:
                         service = SERVICE_TURN_ON
                         entity_brightness = None
 
@@ -332,13 +348,32 @@ class LightenerLight(LightGroup):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off all lights controlled by this Lightener."""
 
+        entity_ids = [e for e in self._entity_ids if not self._is_busy(e)]
+
+        if self._entity_ids and not entity_ids:
+            _LOGGER.info(
+                "Ignored turning off `%s`: it is being calibrated", self.entity_id
+            )
+            return
+
         # There is no brightness to remember if it is already off.
         if self._attr_brightness is not None:
             self._prefered_brightness = self._attr_brightness
 
         try:
             with self._freeze():
-                await super().async_turn_off(**kwargs)
+                # As LightGroup does, but only for the lights which are not busy.
+                data = {ATTR_ENTITY_ID: entity_ids}
+                if ATTR_TRANSITION in kwargs:
+                    data[ATTR_TRANSITION] = kwargs[ATTR_TRANSITION]
+
+                await self.hass.services.async_call(
+                    LIGHT_DOMAIN,
+                    SERVICE_TURN_OFF,
+                    data,
+                    blocking=True,
+                    context=self._context,
+                )
 
             _LOGGER.debug("[Turn Off] Turned off `%s`", self.entity_id)
         finally:

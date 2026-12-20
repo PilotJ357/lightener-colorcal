@@ -33,7 +33,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.state import async_reproduce_state
 
 from .calibration import COLOR_CALIBRATION_SCHEMA
-from .const import CONF_COLOR_CALIBRATION, DOMAIN
+from .const import CONF_COLOR_CALIBRATION, DATA_BUSY, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,8 +41,7 @@ PANEL_URL = "lightener"
 STATIC_URL = "/lightener_static"
 FRONTEND_PATH = Path(__file__).parent / "frontend"
 
-# The lights in use by the panel, and the tasks that are putting some of them back.
-DATA_BUSY = f"{DOMAIN}_calibration_busy"
+# The tasks that are putting back the lights that were in use.
 DATA_RESTORING = f"{DOMAIN}_calibration_restoring"
 RESTORE_TIMEOUT = 15
 
@@ -203,6 +202,8 @@ async def websocket_session(
 
     It is done here, and not in the panel, because it also has to happen when the
     browser is closed, the phone gets locked or it loses its connection.
+
+    Meanwhile, Lighteners leave these lights alone. See `LightenerLight._is_busy`.
     """
 
     entity_ids = set(msg["entity_ids"])

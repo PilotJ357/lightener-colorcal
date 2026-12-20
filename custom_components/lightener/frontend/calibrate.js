@@ -97,6 +97,7 @@ export class AimError extends Error {
  *   visits.js for lights that don't fit in one picture.
  * - send(role, command) changes a light. Commands are { on: false } or
  *   { on: true, brightness, kelvin | rgb }.
+ * - check() throws if anything makes the readings useless. Called at every frame.
  *
  * Colors for the reference are the requested ones: if it has a calibration of its own,
  * Lightener applies it, so it is applied here too.
@@ -110,8 +111,9 @@ export class Rig {
     signal,
     referenceCalibration = null,
     onReading = () => {},
+    check = () => {},
   }) {
-    Object.assign(this, { camera, send, sleep, now, signal, onReading });
+    Object.assign(this, { camera, send, sleep, now, signal, onReading, check });
     this.referenceCalibration = referenceCalibration;
     this.brightness = { reference: 255, target: 255 };
     this.colors = { reference: null, target: null };
@@ -130,6 +132,7 @@ export class Rig {
     this.signal?.throwIfAborted();
     const frame = await this.camera.next();
     this.signal?.throwIfAborted();
+    this.check();
     return frame;
   }
 
