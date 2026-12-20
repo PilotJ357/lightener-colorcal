@@ -6,7 +6,7 @@
  * the camera, calibrate.js for the procedure and measure.js for the arithmetic.
  */
 
-import { Bench, defaultMarkers } from "./bench.js";
+import { Bench, defaultMarker, defaultMarkers } from "./bench.js";
 import {
   buildCalibration,
   capabilities,
@@ -19,6 +19,7 @@ import { isCameraAvailable } from "./camera.js";
 import { h, icon } from "./dom.js";
 import { findDomain, stepRow } from "./report.js";
 import { styles } from "./styles.js";
+import { Trip } from "./trip.js";
 
 const count = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`;
 const countPoints = (curve) => Object.keys(curve || {}).length;
@@ -52,7 +53,10 @@ class LightenerCalibrationPanel extends HTMLElement {
       h("header", {}, this.menuButton, h("h1", {}, "Light calibration")),
       this.main,
     );
+    /** Whether the lights are measured one at a time, as they don't fit in a picture. */
+    this.isApart = true;
     this.markers = defaultMarkers();
+    this.marker = defaultMarker();
     this.measure = { kelvin: true, color: true };
   }
 
@@ -80,6 +84,7 @@ class LightenerCalibrationPanel extends HTMLElement {
 
   disconnectedCallback() {
     this.bench?.close();
+    this.endTrip();
   }
 
   show(...children) {
@@ -87,6 +92,11 @@ class LightenerCalibrationPanel extends HTMLElement {
     this.main.replaceChildren(page);
     this.main.scrollTop = 0;
     page.querySelector("h2")?.focus({ preventScroll: true });
+  }
+
+  endTrip() {
+    this.trip?.end();
+    this.trip = null;
   }
 
   /* Choosing the lights */
@@ -167,6 +177,7 @@ class LightenerCalibrationPanel extends HTMLElement {
     const references = this.findReferences();
     const all = [...references.siblings, ...references.others];
     if (!all.includes(this.referenceId)) [this.referenceId] = all;
+    if (!this.trip?.isReady || this.trip.reference.entity_id !== this.referenceId) this.endTrip();
 
     const targetSelect = h(
       "select",
@@ -226,7 +237,7 @@ class LightenerCalibrationPanel extends HTMLElement {
         h(
           "p.lead",
           {},
-          "Your phone's camera compares both lights and corrects the target until they match. The reference stays as it is.",
+          "Your phone's camera measures both lights and corrects the target until it matches. The reference stays as it is.",
         ),
       ),
       canMeasure ? null : this.createHttpsNotice(),
@@ -272,8 +283,11 @@ class LightenerCalibrationPanel extends HTMLElement {
     const reference = this.describeLight(this.referenceId);
     const target = this.describeLight(this.targetId);
     const group = this.groups.find(({ entry_id: id }) => id === this.entryId);
-    const kelvins = reference.kelvin && target.kelvin ? plannedKelvins(reference) : [];
-    const canColor = reference.color && target.color;
+    const read = this.trip?.profile;
+    const kelvins = reference.kelvin && target.kelvin
+      ? read?.kelvins || plannedKelvins(reference)
+      : [];
+    const canColor = reference.color && target.color && (read?.color ?? true);
     return {
       reference,
       target,
@@ -312,12 +326,47 @@ class LightenerCalibrationPanel extends HTMLElement {
     const start = h(
       "button.primary",
       { type: "button", disabled: Boolean(unavailable) || !(kelvins.length || color), onclick: () => this.openBench() },
-      "Open the camera",
+      this.trip ? `Go on to ${target.name}` : "Open the camera",
     );
+    const place = (isApart, title, text) =>
+      h(
+        "label.choice",
+        {},
+        h("input", {
+          type: "radio",
+          name: "place",
+          checked: this.isApart === isApart,
+          onchange: () => {
+            this.isApart = isApart;
+            this.endTrip();
+            this.showSetup();
+            this.shadowRoot.querySelector("[name=place]:checked").focus();
+          },
+        }),
+        h("b", {}, title),
+        h("small", {}, text),
+      );
 
     return h(
       "div",
       { style: { display: "grid", gap: "28px" } },
+      this.trip
+        ? h("div.notice.good", { role: "status" }, icon("check"), h("div", {},
+            h("b", {}, `${reference.name} is read, and the camera is still on`),
+            h("p", {}, "Pick the next target and take the same sheet of paper to it."),
+            h("div", {}, h("button.quiet", { type: "button", onclick: () => {
+              this.endTrip();
+              this.showSetup();
+            } }, "Turn the camera off"))))
+        : h(
+            "fieldset",
+            {},
+            h("legend", {}, "Where the lights are"),
+            place(true, "In different places",
+              "Read the reference, then walk to the target. One reference works for as many targets as you want."),
+            place(false, "Side by side",
+              "Both in the same picture, on the same wall. Works with any phone."),
+          ),
       h(
         "fieldset",
         {},
@@ -325,9 +374,15 @@ class LightenerCalibrationPanel extends HTMLElement {
         choice("kelvin", "Whites", available.kelvins.length > 0,
           available.kelvins.length
             ? `${available.kelvins[0]} to ${available.kelvins.at(-1)} K, ${steps({ kelvins: available.kelvins })}`
-            : `${reference.name} can't show any of the whites that are measured`),
+            : this.trip
+              ? `Not read from ${reference.name} this time`
+              : `${reference.name} can't show any of the whites that are measured`),
         choice("color", "Colors", available.color,
-          available.color ? `Red, green and blue, ${steps({ color: true })}` : `${noColor.name} has no colors`),
+          available.color
+            ? `Red, green and blue, ${steps({ color: true })}`
+            : noColor
+              ? `${noColor.name} has no colors`
+              : `Not read from ${reference.name} this time`),
       ),
       h(
         "div",
@@ -336,9 +391,14 @@ class LightenerCalibrationPanel extends HTMLElement {
         h(
           "ul.tips",
           { style: { "margin-top": "8px" } },
-          h("li", {}, "Point both lamps at the same white wall or sheet of paper, side by side, without overlapping."),
-          h("li", {}, "Make the room as dark as you can."),
+          this.isApart
+            ? h("li", {}, "Take a white sheet of paper with you and use the same one at every light: another paper, or a wall, has another white.")
+            : h("li", {}, "Point both lamps at the same white wall or sheet of paper, side by side, without overlapping."),
+          h("li", {}, this.isApart ? "Make each room as dark as you can." : "Make the room as dark as you can."),
           h("li", {}, "Lean the phone on something. It can't move while measuring."),
+          this.isApart
+            ? h("li", {}, "Keep this page open while you walk. If the screen turns off or you switch apps, the reference has to be read again.")
+            : null,
           others.length
             ? h("li", {}, `The other lights of this Lightener (${others.map((id) => this.describeLight(id).name).join(", ")}) go off meanwhile. Everything goes back to how it was at the end.`)
             : h("li", {}, "Both lights go back to how they were at the end."),
@@ -430,14 +490,16 @@ class LightenerCalibrationPanel extends HTMLElement {
       this.measured = { plan: { ...this.plan, kelvins, color }, results: { steps: new Map(), full: null } };
     }
     const { plan, results } = this.measured;
+    if (this.isApart) this.trip ||= new Trip(plan);
+    const marker = this.marker;
     this.bench = new Bench({
       hass: this.hass,
       plan,
       results,
       only,
-      markers: this.markers,
+      markers: this.isApart ? { reference: marker, target: marker } : this.markers,
+      trip: this.trip,
       onClose: ({ error }) => {
-        this.markers = this.bench?.markers || this.markers;
         this.bench = null;
         const notice = error ? this.createNotice("bad", "The measurement stopped", error) : null;
         if (results.steps.size) this.showResults(notice);
@@ -505,7 +567,9 @@ class LightenerCalibrationPanel extends HTMLElement {
         {},
         h("div.head", { "aria-hidden": "true" }, h("span", {}, "Asked"),
           h("span.ends", {}, h("span", {}, low), h("span", {}, high)), h("span", {}, "Mismatch")),
-        steps.map((step) => stepRow(step, domain, () => this.openBench(step.kind === "check" ? "full-0" : step.key))),
+        steps.map((step) => stepRow(step, domain,
+          () => this.openBench(step.kind === "check" ? "full-0" : step.key),
+          () => !this.isApart || this.trip?.isReady)),
       ),
     );
   }
@@ -517,7 +581,7 @@ class LightenerCalibrationPanel extends HTMLElement {
       ["rgb", "Colors", Object.values(calibration.rgb || {}).reduce((n, c) => n + countPoints(c), 0)],
     ].filter(([key]) => calibration[key]);
 
-    const again = h("button.secondary", { type: "button", onclick: () => this.showSetup() }, "Start over");
+    const again = h("button.secondary", { type: "button", onclick: () => this.showSetup() }, this.trip?.isReady ? "Don't save" : "Start over");
     if (!parts.length) {
       return h("div", {}, h("p", {}, "There is nothing to save."), h("div.actions", { style: { "margin-top": "12px" } }, again));
     }

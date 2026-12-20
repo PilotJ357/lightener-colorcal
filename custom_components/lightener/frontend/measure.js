@@ -8,6 +8,9 @@
  * where c and a are two color channels, seen by the same camera in the same frame.
  * Exposure multiplies all four readings, and white balance multiplies both readings of
  * a channel, so both cancel out. That is why the camera does not have to be locked.
+ *
+ * With one picture per light, exposure still cancels out, as c and a are always from the
+ * same frame. White balance doesn't, so then it has to be locked. See visits.js.
  */
 
 export const RED = 0;

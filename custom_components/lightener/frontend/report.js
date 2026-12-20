@@ -14,14 +14,12 @@ export const formatPercent = (error) => {
   return `${percent < 9.95 ? percent.toFixed(1) : Math.round(percent)}%`;
 };
 
-const MIXES = { "0,1": "yellow", "1,2": "cyan", "0,2": "magenta" };
-
 export function stepName(step) {
   switch (step.kind) {
     case "kelvin":
       return `${step.asked} K`;
     case "full":
-      return `Full ${MIXES[[...step.channels].sort().join()]}`;
+      return `Full ${CHANNELS[step.channels[1]]}`;
     case "level":
       return `${capitalize(CHANNELS[step.channel])} ${step.asked}`;
     default:
@@ -62,17 +60,17 @@ export function describeProblem(problem) {
     case "clipped":
       return {
         title: `${where} is overexposed`,
-        help: "Move both rings towards the dimmer edge of their light, or move closer so the lit wall fills the picture.",
+        help: "Move the ring to a dimmer part of its light, or go closer, so the lit wall or paper fills the picture.",
       };
     case "dark":
       return {
         title: `${where} is too dark to read`,
-        help: "Move that ring to a brighter part of its light, or move the lamp closer to the wall.",
+        help: "Move the ring to a brighter part of its light, or bring the lamp and the wall or paper closer.",
       };
     case "noisy":
       return {
         title: "The picture is too noisy to measure",
-        help: "Make the rings larger, or bring the lamps closer to the wall.",
+        help: "Make the ring larger, or bring the lamp and the wall or paper closer.",
       };
     default:
       return {
@@ -89,7 +87,28 @@ export function describeAimError(error) {
         title: "The rings were on each other's light",
         help: "They are swapped now. Start again.",
       };
+    case "no-lock":
+      return {
+        title: "This browser can't lock the white balance of the camera",
+        help: "Without that, readings of two lights in different places can't be compared. Chrome on Android and Safari on iPhone have the option, but it depends on the phone and its version. Lights that fit in one picture don't need it.",
+      };
+    case "not-locked":
+      return {
+        title: "The camera kept correcting the colors",
+        help: "It accepted to lock its white balance, but a test showed that it didn't, or that the light doesn't change its white. Readings of two lights in different places would mean nothing. Lights that fit in one picture still work.",
+      };
+    case "drifted":
+      return {
+        title: `The same white looked ${formatPercent(error.change)} different at the end`,
+        help: "The phone moved, or the light of the room changed. The reference has to be read again.",
+      };
     case "not-on-light":
+      if (error.isAlone) {
+        return {
+          title: "The ring barely got darker when the light went off",
+          help: "Put the ring on the light of that lamp, make the room darker, or check that the light responds.",
+        };
+      }
       return {
         title: `The ${ROLE_NAMES[error.role]} ring isn't on the ${ROLE_NAMES[error.role]} light`,
         help: "Switching that light off and on changed nothing inside of the ring. Move it, or check that the light responds.",
@@ -127,6 +146,9 @@ export function explainStep(step) {
     case "unstable":
       notes.push("The readings didn't agree on a value.");
       break;
+    case "blocked":
+      notes.push("It is compared with red at a level that could not be measured.");
+      break;
     case "agrees":
       notes.push("This color wasn't used to find the curves, and it matches with them.");
       break;
@@ -157,6 +179,7 @@ const WORDS = {
   agrees: "Agrees",
   disagrees: "Disagrees",
   range: "Out of range",
+  blocked: "Not measured",
   unresponsive: "No response",
   unstable: "Unstable",
   clipped: "Overexposed",
@@ -249,18 +272,32 @@ function readingsTable(step) {
   );
 }
 
-/** A row with the result of a step, which opens to show its readings. */
-export function stepRow(step, domain, onRepeat) {
+/**
+ * A row with the result of a step, which opens to show its readings.
+ *
+ * `canRepeat` is asked when it opens, as the camera may be gone by then.
+ */
+export function stepRow(step, domain, onRepeat, canRepeat = () => true) {
   const marks = [
     { error: step.before, kind: "before" },
     { error: step.after, kind: "after" },
   ].filter(({ error }) => error !== null && error !== undefined);
   const good = isGood(step);
   const last = step.readings.at(-1);
+  const repeat = h(
+    "button.quiet",
+    { type: "button", onclick: () => canRepeat() && onRepeat(step) },
+    ["full", "check"].includes(step.kind)
+      ? "Measure all colors again"
+      : `Measure ${stepName(step)} again`,
+  );
 
   return h(
     "details.step",
-    { "data-key": step.key },
+    {
+      "data-key": step.key,
+      ontoggle: () => repeat.hidden = !canRepeat(),
+    },
     h(
       "summary",
       {},
@@ -290,18 +327,13 @@ export function stepRow(step, domain, onRepeat) {
       "div.evidence",
       {},
       explainStep(step).map((note) => h("p", {}, note)),
-      readingsTable(step),
-      h(
+      last && readingsTable(step),
+      last && h(
         "p.hint",
         {},
-        `Linear light, in % of what the camera can take, averaged over ${last.frames} frames. The exposure changes between readings, so only compare values in the same row.`,
+        `Linear light, in % of what the camera can take, averaged over ${last.frames} frames. The exposure changes between readings, so what counts is the proportion of the three values.`,
       ),
-      onRepeat
-        ? h("button.quiet", { type: "button", onclick: () => onRepeat(step) },
-            ["full", "check"].includes(step.kind)
-              ? "Measure all colors again"
-              : `Measure ${stepName(step)} again`)
-        : null,
+      repeat,
     ),
   );
 }

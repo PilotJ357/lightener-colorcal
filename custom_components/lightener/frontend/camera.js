@@ -1,4 +1,4 @@
-/** Reads two patches of light from the camera of the phone. */
+/** Reads patches of light from the camera of the phone. */
 
 import { readPatch } from "./measure.js";
 
@@ -15,8 +15,11 @@ export const isCameraAvailable = () =>
 
 export class Camera {
   /** `markers` has the center and radius of each patch, as a share of the picture. */
-  constructor(video, markers, onFrame) {
+  constructor(video, markers = {}, onFrame = () => {}) {
     Object.assign(this, { video, markers, onFrame });
+    /** The patches to read. Only one if the other light is somewhere else. */
+    this.roles = ROLES;
+    this.settings = {};
     this.waiting = [];
     this.canvases = Object.fromEntries(
       ROLES.map((role) => {
@@ -32,15 +35,17 @@ export class Camera {
 
   async open(deviceId) {
     this.close();
+    this.settings = {};
+    this.constraints = {
+      ...(deviceId
+        ? { deviceId: { exact: deviceId } }
+        : { facingMode: { ideal: "environment" } }),
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+    };
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: {
-        ...(deviceId
-          ? { deviceId: { exact: deviceId } }
-          : { facingMode: { ideal: "environment" } }),
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-      },
+      video: this.constraints,
     });
     this.stream = stream;
     [this.track] = stream.getVideoTracks();
@@ -50,6 +55,10 @@ export class Camera {
     this.video.srcObject = stream;
     await this.video.play();
     if (this.stream === stream) this.loop(stream);
+  }
+
+  get isLive() {
+    return this.track?.readyState === "live";
   }
 
   close() {
@@ -86,7 +95,7 @@ export class Camera {
   read() {
     const { videoWidth: width, videoHeight: height } = this.video;
     return Object.fromEntries(
-      ROLES.map((role) => {
+      this.roles.map((role) => {
         const { x, y, r } = this.markers[role];
         const side = Math.max(8, 2 * r * Math.min(width, height));
         const size = Math.round(Math.min(MAX_SIZE, side));
@@ -118,15 +127,50 @@ export class Camera {
     });
   }
 
+  /** Change settings of the camera. Browsers forget the ones that are not repeated. */
+  async apply(changes) {
+    const settings = { ...this.settings, ...changes };
+    await this.track.applyConstraints({ ...this.constraints, advanced: [settings] });
+    this.settings = settings;
+  }
+
+  /** Whether the browser says it can keep the white balance as it is. */
+  get canLock() {
+    const modes = this.track?.getCapabilities?.().whiteBalanceMode;
+    return Boolean(modes?.includes("manual"));
+  }
+
+  /**
+   * Keep the white balance as it is now. Returns whether the browser accepted.
+   *
+   * What it reports afterwards doesn't tell if it works: Chrome on Android says
+   * "continuous" even if it does. So the caller has to test it.
+   */
+  async lock() {
+    if (!this.canLock) return false;
+    try {
+      await this.apply({ whiteBalanceMode: "manual" });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async unlock() {
+    if (this.settings.whiteBalanceMode !== "manual") return;
+    await this.apply({ whiteBalanceMode: "continuous" });
+  }
+
   /** Lower the exposure, where browsers allow it (Chrome on Android). */
   async darken() {
     const range = this.track?.getCapabilities?.().exposureCompensation;
     if (!range) return false;
-    const current = this.track.getSettings().exposureCompensation ?? 0;
+    const current =
+      this.settings.exposureCompensation ?? this.track.getSettings().exposureCompensation ?? 0;
     const value = Math.max(range.min, current - 1);
     if (value >= current) return false;
     try {
-      await this.track.applyConstraints({ advanced: [{ exposureCompensation: value }] });
+      await this.apply({ exposureCompensation: value });
       return true;
     } catch {
       return false;

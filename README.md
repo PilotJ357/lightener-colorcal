@@ -113,16 +113,26 @@ The corrections come from the calibration panel, which measures them. You can al
 
 Open "Light calibration" in the sidebar **on your phone** (only administrators see it). It compares two lights with the camera, one that is right (the reference) and one that should look like it (the target), and changes the target until they match.
 
-1. Point both lamps at the same white wall or sheet of paper, side by side, and make the room as dark as you can.
+If the lights are **in different places**:
+
+1. Pick both lights and open the camera. Make each room as dark as you can.
+2. At the reference, put a white sheet of paper in its light, fill the picture with it, and lean the phone on something. "Read this light" takes a minute or two.
+3. Walk to the target with the same sheet of paper, and do the same there. Don't leave the page or turn off the screen on the way.
+4. Check the results, and save them. The reference is still good for more targets: pick the next one and walk on.
+
+If they are **side by side**:
+
+1. Point both lamps at the same white wall or sheet of paper, without overlapping, and make the room as dark as you can.
 2. Lean the phone on something, so it doesn't move.
 3. Pick the lights, open the camera and drag each ring to the light of its lamp.
-4. Wait. Seven whites and all the colors take a few minutes.
-5. Check the results, and save them.
+4. Wait a few minutes, check the results, and save them.
 
 Good to know:
 
 - **It needs HTTPS.** Browsers don't give the camera to pages with an `http://` address, except for `localhost`. Use [Home Assistant Cloud or your own domain with a certificate](https://www.home-assistant.io/docs/configuration/remote/). Without it, the panel only shows what is saved.
-- **Everything is measured.** Both lights are always in the same picture, and only compared with each other, so the automatic exposure and white balance of the phone don't matter. What can't be measured, because it is overexposed, too dark or out of the range of the light, is left out with the reason, not guessed. Every row of the results opens to show its readings.
+- **Everything is measured.** Only the proportions of red, green and blue count, so the automatic exposure of the phone doesn't matter. What can't be measured, because it is overexposed, too dark or out of the range of the light, is left out with the reason, not guessed. Every row of the results opens to show its readings.
+- **Lights in different places need a camera that can lock its white balance**, as the panel compares pictures of different moments. Chrome on Android and Safari on iPhone have the option, but not every phone does. The panel tests the lock at every light, and stops if it doesn't hold. With both lights in the same picture, the white balance doesn't matter either, so any phone works.
+- **Use the same sheet of paper at every light.** The panel can't tell the color of the light from the color of what it falls on.
 - **Kelvin can't fix a tint.** If a light is pinker or greener than the other one, its Kelvin curve can't correct it. The results say by how much.
 - **Lights with different LEDs** can't match in every color. Two colors that aren't used for the curves check that at the end.
 - The lights go back to how they were when it ends, even if the phone loses its connection. Lights that were off are left off, but they forget the color they had before.

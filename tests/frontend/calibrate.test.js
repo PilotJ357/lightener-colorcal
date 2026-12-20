@@ -224,7 +224,7 @@ test("a tint that Kelvin can't correct is reported", async () => {
 test("lights with different LEDs are caught by the check colors", async () => {
   const primaries = [PRIMARIES[0], PRIMARIES[1], [0.3, 0.08, 0.7]];
   const { run } = simulate({ target: { primaries }, kelvins: [] });
-  assert.equal((await run()).steps.get("check-magenta").status, "disagrees");
+  assert.equal((await run()).steps.get("check-pink").status, "disagrees");
 });
 
 test("hopeless pictures are refused with a reason", async () => {
@@ -294,7 +294,7 @@ test("a single step can be measured again", async () => {
   assert.deepEqual(await changed("kelvin-4000"), ["kelvin-4000"]);
   assert.equal(results.steps.get("kelvin-2700"), before.get("kelvin-2700"));
   assert.deepEqual(await changed("level-1-128"), [
-    "level-1-128", "check-magenta", "check-azure",
+    "level-1-128", "check-pink", "check-mint",
   ]);
   // Everything else depends on the colors at full strength.
   assert.equal((await changed("full-0")).filter((key) => key.startsWith("level")).length, 9);

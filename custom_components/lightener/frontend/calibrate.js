@@ -31,9 +31,9 @@ const FRAMES_TO_SETTLE = 5;
 const SETTLED = 0.02;
 const SETTLE_TIMEOUT = 8000;
 /** How long to wait for a light to react before saying that it doesn't. */
-const RESPONSE_TIMEOUT = 6000;
+export const RESPONSE_TIMEOUT = 6000;
 /** What to wait for the lights until it is known how fast they are. */
-const FIRST_LATENCY = 3000;
+export const FIRST_LATENCY = 3000;
 const MIN_BRIGHTNESS = 25;
 
 /** The largest part of the light of a patch that may come from somewhere else. */
@@ -93,7 +93,8 @@ export class AimError extends Error {
  * Sends values to both lights and reads them with the camera.
  *
  * - camera.next() resolves to the next frame, { reference, target }, two patches as
- *   returned by readPatch(). camera.darken() lowers the exposure, if it can.
+ *   returned by readPatch(). camera.darken() lowers the exposure, if it can. See
+ *   visits.js for lights that don't fit in one picture.
  * - send(role, command) changes a light. Commands are { on: false } or
  *   { on: true, brightness, kelvin | rgb }.
  *
@@ -116,6 +117,7 @@ export class Rig {
     this.colors = { reference: null, target: null };
     /** How long the slowest light takes to change. Measured in checkAim(). */
     this.latency = FIRST_LATENCY;
+    this.canDim = true;
   }
 
   async wait(ms) {
@@ -160,13 +162,16 @@ export class Rig {
       if (window.length < FRAMES_TO_SETTLE) continue;
 
       // The colors of both patches, and how bright one is compared to the other.
-      const looks = window.map(({ reference, target }) => [
-        ...[reference, target].flatMap(({ rgb }) => {
-          const light = luminance(rgb);
-          return rgb.map((v) => (light > 0.003 ? v / light / 3 : 0));
-        }),
-        luminance(target.rgb) / (luminance(target.rgb) + luminance(reference.rgb) || 1),
-      ]);
+      const looks = window.map((frame) => {
+        const patches = Object.values(frame);
+        const lights = patches.map(({ rgb }) => luminance(rgb));
+        return [
+          ...patches.flatMap(({ rgb }, i) =>
+            rgb.map((v) => (lights[i] > 0.003 ? v / lights[i] / 3 : 0)),
+          ),
+          lights[0] / (lights.reduce((sum, light) => sum + light) || 1),
+        ];
+      });
       const isSteady = looks[0].every((_, i) => {
         const values = looks.map((look) => look[i]);
         return Math.max(...values) - Math.min(...values) < SETTLED;
@@ -174,6 +179,21 @@ export class Rig {
       if (isSteady) return window;
     }
     return null;
+  }
+
+  /** Turn frames into a reading. */
+  summarize(frames, pair) {
+    return summarize(frames, pair);
+  }
+
+  /** Whether there is something to compare this color of the target with. */
+  canRead() {
+    return true;
+  }
+
+  /** Check that the camera sees what it should, before trusting it. */
+  aim(color, pair) {
+    return checkAim(this, color, pair);
   }
 
   /** Read what both lights show now. */
@@ -184,7 +204,8 @@ export class Rig {
       const frames = settled || [await this.frame()];
       while (frames.length < FRAMES_PER_READING) frames.push(await this.frame());
 
-      reading = summarize(frames, pair);
+      reading = this.summarize(frames, pair);
+      this.frames = frames;
       if (reading.problem?.kind === "clipped" && attempt === 0) {
         // The camera may still be adapting.
         await this.wait(800);
@@ -194,8 +215,8 @@ export class Rig {
 
       const half = FRAMES_PER_READING / 2;
       const drift = Math.abs(
-        summarize(frames.slice(0, half), pair).error -
-          summarize(frames.slice(half), pair).error,
+        this.summarize(frames.slice(0, half), pair).error -
+          this.summarize(frames.slice(half), pair).error,
       );
       if (!settled || drift > TOLERANCE / 2 + 4 * reading.noise) {
         reading.problem = { kind: "unsettled" };
@@ -221,7 +242,7 @@ export class Rig {
       if (!(await this.camera.darken?.())) {
         // Dimming helps if the lights are too bright for the camera. If they are not, it
         // makes up for it, so don't insist: the light of the room would stand out.
-        if (isDimmed || Math.min(...Object.values(this.brightness)) < 100) break;
+        if (!this.canDim || isDimmed || Math.min(...Object.values(this.brightness)) < 100) break;
         isDimmed = true;
         for (const role of ["reference", "target"]) {
           this.brightness[role] = Math.round(this.brightness[role] / 2);
@@ -356,30 +377,43 @@ export async function calibrateKelvin(rig, { kelvin, target }) {
   };
 }
 
-const solveChannel = (rig, { channel, anchor, level, full, start, high = 255 }) =>
+/**
+ * The colors used to measure each channel, as asked. None is very saturated: cameras go
+ * by green to set the exposure, so with little of it, the other channels clip.
+ */
+export const FULL_COLORS = {
+  [RED]: [255, 255, 0],
+  [BLUE]: [255, 255, 255],
+};
+/** The second one is for when the first one can't be read. */
+export const levelColors = (channel, level) => {
+  if (channel !== GREEN) return [mix([[GREEN, 255], [channel, level]])];
+  return { 192: [[255, 192, 0]], 128: [[255, 128, 0], [128, 128, 0]], 64: [[128, 64, 0], [64, 64, 0]] }[level];
+};
+const anchorOf = (channel) => (channel === GREEN ? RED : GREEN);
+
+/** Find the value of a channel that makes a color of the target match the reference. */
+const solveChannel = (rig, { channel, anchor, asked, others, start }) =>
   solve({
     start,
     low: 1,
-    high,
+    high: 255,
     toU: Math.log,
     fromU: Math.exp,
     slope: 1.5,
     read: (value) =>
       rig.read(
         [channel, anchor],
-        { rgb: mix([[anchor, 255], [channel, level]]) },
-        { rgb: mix([[anchor, full[anchor]], [channel, value]]) },
+        { rgb: asked },
+        { rgb: others.map((other, c) => (c === channel ? value : other)) },
       ),
   });
 
 /**
  * Find how strong each channel of the target must be at full strength.
  *
- * Which channel is too strong only shows relative to another one, so it uses colors
- * with two channels. The target can't exceed 255, so the weakest one stays there.
- *
- * Green is in both: cameras go by it to set the exposure, so without it, as in magenta,
- * the other channels tend to clip.
+ * Which channel is too strong only shows relative to another one, so red and blue are
+ * compared with green. The target can't exceed 255, so the weakest one stays there.
  */
 export async function calibrateFull(rig, { target = {}, onStep = () => {} } = {}) {
   const full = toFullStrength(applyRgb(target.calibration, [255, 255, 255]));
@@ -392,10 +426,12 @@ export async function calibrateFull(rig, { target = {}, onStep = () => {} } = {}
     const fixed = GREEN;
     const info = fullStep(channel);
     onStep(info);
+    const asked = FULL_COLORS[channel];
+    const others = () => asked.map((value, c) => value && full[c]);
 
     let changed = channel;
     let step = await solveChannel(rig, {
-      channel, anchor: fixed, level: 255, full, start: full[channel],
+      channel, anchor: fixed, asked, others: others(), start: full[channel],
     });
     if (step.status === "range" && step.value === 255) {
       // The channel is too weak even at its full strength.
@@ -403,7 +439,7 @@ export async function calibrateFull(rig, { target = {}, onStep = () => {} } = {}
       full[channel] = 255;
       changed = fixed;
       step = await solveChannel(rig, {
-        channel: fixed, anchor: channel, level: 255, full, start: full[fixed],
+        channel: fixed, anchor: channel, asked, others: others(), start: full[fixed],
       });
       step.before = first.before;
       step.readings = [...first.readings, ...step.readings];
@@ -454,24 +490,32 @@ const fullStep = (channel) => ({
   channels: [GREEN, channel],
 });
 
-/** The channels to compare each one with. The second one is used if the first fails. */
-const ANCHORS = { [RED]: [GREEN, BLUE], [GREEN]: [RED, BLUE], [BLUE]: [GREEN, RED] };
-
 /** Find the value to send for a channel at part of its strength. */
-export async function calibrateLevel(rig, { channel, level, full, target }) {
+export async function calibrateLevel(rig, { channel, level, results, target }) {
+  const { full, steps } = results;
   const saved = target.calibration?.rgb?.["rgb"[channel]];
   const start = Math.round(
     (applyCurve(saved, level) * full[channel]) / Math.max(1, applyCurve(saved, 255)),
   );
+  /** What was found for a channel, or null if it couldn't be. */
+  const find = (c, value) => {
+    if (value === 0) return 0;
+    if (value === 255) return full[c];
+    const step = steps.get(levelStep(c, value).key);
+    return isUsable(step) ? step.value : null;
+  };
 
-  let step;
-  for (const anchor of ANCHORS[channel]) {
-    step = await solveChannel(rig, { channel, anchor, level, full, start });
-    step.anchor = anchor;
+  let step = null;
+  for (const asked of levelColors(channel, level)) {
+    const others = asked.map((value, c) => (c === channel ? value : find(c, value)));
+    if (others.includes(null) || !rig.canRead({ rgb: asked })) continue;
+    step = await solveChannel(rig, { channel, anchor: anchorOf(channel), asked, others, start });
     if (!["dark", "clipped"].includes(step.status)) break;
   }
   // The first reading has the other channel corrected already, so it is no "before".
-  return { ...step, before: null, ...levelStep(channel, level) };
+  return step
+    ? { ...step, before: null, ...levelStep(channel, level) }
+    : { ...levelStep(channel, level), status: "blocked", before: null, after: null, readings: [] };
 }
 
 const levelStep = (channel, level) => ({
@@ -486,8 +530,8 @@ const levelStep = (channel, level) => ({
  * calibration the light had before, and with the new one.
  */
 export const CHECKS = [
-  { label: "magenta", rgb: [255, 0, 255], pair: [BLUE, RED] },
-  { label: "azure", rgb: [0, 128, 255], pair: [GREEN, BLUE] },
+  { label: "pink", rgb: [255, 192, 192], pair: [BLUE, RED] },
+  { label: "mint", rgb: [128, 255, 192], pair: [BLUE, GREEN] },
 ];
 
 const checkStep = (check) => ({ key: `check-${check.label}`, kind: "check", ...check });
@@ -512,7 +556,8 @@ export async function checkColor(rig, { check, target, calibration }) {
   };
 }
 
-const CHANNELS = [GREEN, BLUE, RED];
+/** Green is compared with the levels of red, so it goes last. */
+const CHANNELS = [RED, BLUE, GREEN];
 
 /** The steps of a calibration, in order, as shown before they are measured. */
 export const planSteps = ({ kelvins, color }) => [
@@ -523,6 +568,24 @@ export const planSteps = ({ kelvins, color }) => [
         fullStep(BLUE),
         ...CHANNELS.flatMap((c) => LEVELS.map((level) => levelStep(c, level))),
         ...CHECKS.map(checkStep),
+      ]
+    : []),
+];
+
+/** Every color the reference has to show for a plan, with the channels to read in it. */
+export const referenceColors = ({ kelvins, color }) => [
+  ...kelvins.map((kelvin) => ({ color: { kelvin }, pair: [BLUE, RED] })),
+  ...(color
+    ? [
+        ...[RED, BLUE].map((c) => ({ color: { rgb: FULL_COLORS[c] }, pair: [c, GREEN], isNeeded: true })),
+        ...CHANNELS.flatMap((c) =>
+          LEVELS.flatMap((level) =>
+            levelColors(c, level).map((rgb, i) => ({
+              color: { rgb }, pair: [c, anchorOf(c)], isSpare: i > 0,
+            })),
+          ),
+        ),
+        ...CHECKS.map(({ rgb, pair }) => ({ color: { rgb }, pair })),
       ]
     : []),
 ];
@@ -550,11 +613,12 @@ export async function calibrate(
     ? { kelvin: middle(reference.kelvin, target.kelvin) }
     : YELLOW;
   const pair = hasKelvin ? [RED, BLUE] : [RED, GREEN];
-  results.aim = await checkAim(rig, neutral, pair);
+  results.aim = await rig.aim(neutral, pair);
 
   if (color && only === null) {
     // Saturated colors are the hardest ones for the camera. Better to know it now.
-    for (const [channel, rgb] of [[RED, YELLOW.rgb], [BLUE, [0, 255, 255]]]) {
+    for (const channel of [RED, BLUE]) {
+      const rgb = FULL_COLORS[channel];
       const { problem } = await rig.read([channel, GREEN], { rgb }, { rgb });
       if (problem) throw new AimError("unreadable", { problem });
     }
@@ -585,13 +649,12 @@ export async function calibrate(
     if (!results.full) return results;
   }
 
-  const { full } = results;
   for (const channel of CHANNELS) {
     for (const level of LEVELS) {
       const info = levelStep(channel, level);
       if (!isWanted(info.key)) continue;
       onStep(info);
-      const step = finish(await calibrateLevel(rig, { channel, level, full, target }));
+      const step = finish(await calibrateLevel(rig, { channel, level, results, target }));
       // If it is too dark to see, the lower ones are too.
       if (step.status === "dark" && only === null) break;
     }
@@ -605,10 +668,10 @@ export async function calibrate(
   return results;
 }
 
-const YELLOW = { rgb: [255, 255, 0] };
+const YELLOW = { rgb: FULL_COLORS[RED] };
 
 /** A color temperature both lights can show, as close to 4000 K as possible. */
-function middle([lowA, highA], [lowB, highB]) {
+export function middle([lowA, highA], [lowB, highB]) {
   const low = Math.max(lowA, lowB);
   const high = Math.max(low, Math.min(highA, highB));
   return Math.max(low, Math.min(high, 4000));

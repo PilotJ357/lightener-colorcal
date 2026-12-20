@@ -1,9 +1,9 @@
 /** The screen with the camera: first to aim it, then to follow the measurement. */
 
-import { AimError, calibrate, planSteps, Rig } from "./calibrate.js";
+import { AimError, calibrate, middle, planSteps, referenceColors, Rig } from "./calibrate.js";
 import { Camera, ROLES } from "./camera.js";
 import { h, icon } from "./dom.js";
-import { luminance, tint, TOLERANCE, toSrgb } from "./measure.js";
+import { luminance, mean, tint, TOLERANCE, toSrgb } from "./measure.js";
 import {
   describeAimError,
   describeError,
@@ -13,6 +13,7 @@ import {
   statusWord,
   stepName,
 } from "./report.js";
+import { measureReference, VisitRig } from "./visits.js";
 
 const LABELS = { reference: "Reference", target: "Target" };
 const TRACE_DOMAIN = 0.4;
@@ -25,22 +26,30 @@ export const defaultMarkers = () => ({
   reference: { x: 0.3, y: 0.45, r: 0.06 },
   target: { x: 0.7, y: 0.45, r: 0.06 },
 });
+export const defaultMarker = () => ({ x: 0.5, y: 0.4, r: 0.1 });
+
+const formatColor = ({ kelvin, rgb }) => (rgb ? `RGB ${rgb.join(" ")}` : `${kelvin} K`);
 
 export class Bench {
   /**
    * - plan: { reference, target, others, kelvins, color }, as calibrate() needs it, with
    *   the entity_id and name of each light.
+   * - trip: to measure one light at a time, and null if both are in the picture.
+   * - markers: where the rings are. With a trip, both roles share the same one.
    * - onClose({ error }): called once, after everything is stopped.
    */
-  constructor({ hass, plan, results, only = null, markers, onClose }) {
-    Object.assign(this, { hass, plan, results, only, markers, onClose });
+  constructor({ hass, plan, results, only = null, markers, trip = null, onClose }) {
+    Object.assign(this, { hass, plan, results, only, markers, trip, onClose });
+    /** The light in the picture, or null if both are. */
+    this.role = null;
     this.controller = new AbortController();
     this.abortSignal = this.controller.signal;
     this.steps = only
       ? planSteps(plan).filter((step) => step.key === only)
       : planSteps(plan);
 
-    this.video = h("video", { playsinline: true, muted: true, "aria-hidden": "true" });
+    this.video =
+      trip?.video || h("video", { playsinline: true, muted: true, "aria-hidden": "true" });
     this.video.muted = true;
     this.rings = Object.fromEntries(ROLES.map((role) => [role, this.createRing(role)]));
     this.stage = h("div.stage", {}, this.video, Object.values(this.rings));
@@ -55,22 +64,27 @@ export class Bench {
         "div.sheet",
         {},
         this.comparator,
-        h("div.halves", { "aria-hidden": "true" }, h("span", {}, "Reference"), h("span", {}, "Target")),
+        (this.halves = h("div.halves", { "aria-hidden": "true" }, h("span", {}, "Reference"), h("span", {}, "Target"))),
         this.content,
       ),
     );
 
-    this.camera = new Camera(this.video, markers, (frame) => this.showFrame(frame));
+    this.camera = trip?.camera || new Camera(this.video);
+    Object.assign(this.camera, { markers, onFrame: (frame) => this.showFrame(frame) });
     this.resizeObserver = new ResizeObserver(() => this.fitRings());
     this.resizeObserver.observe(this.stage);
-    this.video.addEventListener("resize", () => this.fitRings());
-
     const { signal } = this.controller;
+    this.video.addEventListener("resize", () => this.fitRings(), { signal });
+
     document.addEventListener(
       "visibilitychange",
       () => {
         if (document.hidden) {
-          this.close("The page went to the background, so the measurement stopped.");
+          this.close(
+            trip
+              ? "The page went to the background. That can change the white balance of the camera, so the reference has to be read again."
+              : "The page went to the background, so the measurement stopped.",
+          );
         }
       },
       { signal },
@@ -81,6 +95,11 @@ export class Bench {
   }
 
   async open() {
+    if (this.trip?.isReady) {
+      this.video.play().catch(() => {});
+      this.showWalk();
+      return;
+    }
     this.showMessage("Starting the camera", "Allow the camera if your browser asks.");
     try {
       await this.camera.open();
@@ -94,31 +113,64 @@ export class Bench {
     }
     this.keepAwake();
 
+    if (this.trip && !this.camera.canLock) {
+      const { title, help } = describeAimError(new AimError("no-lock"));
+      this.close(`${title}. ${help}`);
+      return;
+    }
+    await this.visit(this.trip ? "reference" : null);
+  }
+
+  /** Take over the lights, and aim at the one with this role, or at both if it is null. */
+  async visit(role) {
+    this.setRole(role);
     try {
-      const { reference, target, others } = this.plan;
-      const endSession = await this.hass.connection.subscribeMessage(
-        () => {},
-        {
-          type: "lightener/calibration/session",
-          entity_ids: [reference.entity_id, target.entity_id, ...others],
-        },
-        // Subscribing again would remember the colors of the measurement.
-        { resubscribe: false },
-      );
-      this.endSession = () => endSession().catch(() => {});
-      if (this.isClosed) {
-        this.endSession();
-        return;
-      }
-      await Promise.all(
-        others.map((entity_id) =>
-          this.hass.callService("light", "turn_off", { entity_id }).catch(() => {}),
-        ),
-      );
-      await this.showAim();
+      await this.startSession();
+      if (!this.isClosed) await this.showAim();
     } catch (error) {
       this.close(error.message || String(error));
     }
+  }
+
+  setRole(role) {
+    this.role = role;
+    this.camera.roles = role ? [role] : ROLES;
+    for (const other of ROLES) this.rings[other].hidden = Boolean(role) && role !== other;
+    this.comparator.hidden = false;
+    this.showHalves(!role);
+    this.smooth = null;
+  }
+
+  /** Name the halves of the comparator, when they are different lights. */
+  showHalves(isVisible) {
+    this.halves.style.visibility = isVisible ? "visible" : "hidden";
+  }
+
+  async startSession() {
+    const { reference, target, others } = this.plan;
+    const endSession = await this.hass.connection.subscribeMessage(
+      () => {},
+      {
+        type: "lightener/calibration/session",
+        entity_ids: [reference.entity_id, target.entity_id, ...others],
+      },
+      // Subscribing again would remember the colors of the measurement.
+      { resubscribe: false },
+    );
+    this.endSession = () => {
+      this.endSession = null;
+      endSession().catch(() => {});
+    };
+    if (this.isClosed) {
+      this.endSession();
+      return;
+    }
+    const away = ROLES.filter((role) => this.role && role !== this.role);
+    await Promise.all(
+      [...others, ...away.map((role) => this.plan[role].entity_id)].map((entity_id) =>
+        this.hass.callService("light", "turn_off", { entity_id }).catch(() => {}),
+      ),
+    );
   }
 
   close(error = null) {
@@ -127,17 +179,24 @@ export class Bench {
     this.controller.abort();
     this.resizeObserver.disconnect();
     this.hass.connection.removeEventListener("disconnected", this.onDisconnected);
-    this.camera.close();
-    this.wakeLock?.release().catch(() => {});
+    this.camera.onFrame = () => {};
+    if (!this.trip) {
+      this.camera.close();
+      this.wakeLock?.release().catch(() => {});
+    } else if (!this.trip.isReady) {
+      this.trip.end();
+    }
     // Home Assistant puts the lights back as they were.
     this.endSession?.();
     this.onClose({ error });
   }
 
   async keepAwake() {
+    // A trip goes on after this is closed.
+    const owner = this.trip || this;
     try {
-      this.wakeLock = await navigator.wakeLock.request("screen");
-      if (this.isClosed) this.wakeLock.release();
+      owner.wakeLock = await navigator.wakeLock.request("screen");
+      if (this.isClosed && !this.trip?.isReady) owner.wakeLock.release();
     } catch {
       // Not supported, or the battery is low.
     }
@@ -163,6 +222,13 @@ export class Bench {
   /** Light both lamps in colors nobody can mix up. */
   async sendCues() {
     const { reference, target } = this.plan;
+    if (this.role) {
+      // The only light that is on needs no cue, and white is what the camera adapts to.
+      const { kelvin } = this.plan[this.role];
+      this.rings[this.role].firstChild.textContent = LABELS[this.role];
+      await this.send(this.role, { on: true, brightness: 255, kelvin: middle(kelvin, kelvin) });
+      return;
+    }
     const isColor = reference.color && target.color;
     this.cues = isColor
       ? { reference: "red", target: "blue" }
@@ -184,11 +250,14 @@ export class Bench {
     this.element.classList.remove("measuring");
     this.comparator.style.setProperty("--rim", "transparent");
     this.step = null;
+    this.showHalves(!this.role);
     await this.sendCues();
     if (this.isClosed) return;
 
     const { reference, target } = this.plan;
-    const start = h("button.primary", { type: "button", onclick: () => this.measure() }, "Start measuring");
+    const isReference = this.role === "reference";
+    const start = h("button.primary", { type: "button", onclick: () => this.measure() },
+      isReference ? "Read this light" : "Start measuring");
     const size = h("input", {
       type: "range", min: MIN_RADIUS * 100, max: MAX_RADIUS * 100, step: 0.5,
       value: this.markers.reference.r * 100,
@@ -197,17 +266,22 @@ export class Bench {
 
     this.sizeInput = size;
     this.show(
-      "Put each ring on its light",
+      this.role ? `Aim at ${this.plan[this.role].name}` : "Put each ring on its light",
       problem ? null : h(
         "p.hint",
         {},
-        `${reference.name} is ${this.cues.reference}, ${target.name} is ${this.cues.target}. Aim at the light on the wall, not at the bulbs, and keep the phone still from here on.`,
+        isReference
+          ? "Put a white sheet of paper in its light and fill the picture with it, with the ring where it is evenly lit. Then keep the phone still."
+          : this.role
+            ? "Fill the picture with the same sheet of paper, now in this light, with the ring where it is evenly lit. Then keep the phone still."
+            : `${reference.name} is ${this.cues.reference}, ${target.name} is ${this.cues.target}. Aim at the light on the wall, not at the bulbs, and keep the phone still from here on.`,
       ),
       problem
         ? h("div.notice.bad", { role: "alert" }, icon("alert"), h("div", {}, h("b", {}, problem.title), h("p", {}, problem.help)))
         : null,
       h("label.setting", {}, h("span", {}, "Ring size"), size),
-      this.createCameraPicker(),
+      // Another camera has another white balance.
+      this.role === "target" ? null : this.createCameraPicker(),
       h("div.actions", {}, start, h("button.secondary", { type: "button", onclick: () => this.close() }, "Cancel")),
     );
     this.fitRings();
@@ -222,6 +296,10 @@ export class Bench {
         { "aria-label": "Camera", onchange: async () => {
           try {
             await this.camera.open(select.value);
+            if (this.trip && !this.camera.canLock) {
+              const { title, help } = describeAimError(new AimError("no-lock"));
+              this.close(`${title}. ${help}`);
+            }
           } catch (error) {
             this.close(describeCameraError(error));
           }
@@ -336,17 +414,42 @@ export class Bench {
     }
   }
 
+  /** Between the reference and a target. The lights are back as they were. */
+  showWalk() {
+    const { reference, target } = this.plan;
+    this.setRole("target");
+    this.rings.target.hidden = true;
+    this.showHalves(false);
+    this.comparator.hidden = true;
+    this.step = this.rig = null;
+    this.element.classList.add("measuring");
+    this.show(
+      `Now walk to ${target.name}`,
+      h("p.hint", {},
+        `${reference.name} is read. Take the same sheet of paper with you, and leave this page open: if the screen turns off or you switch apps, the reference has to be read again.`),
+      h("div.actions", {},
+        h("button.primary", { type: "button", onclick: (event) => {
+          event.target.disabled = true;
+          this.visit("target");
+        } }, "I'm there"),
+        h("button.secondary", { type: "button", onclick: () => this.close() }, "Cancel")),
+    );
+  }
+
   /* Measuring */
 
   async measure() {
+    const isReference = this.role === "reference";
     this.element.classList.add("measuring");
     for (const role of ROLES) this.rings[role].firstChild.textContent = LABELS[role];
     this.showMessage(
-      "Checking the rings",
-      "Each light goes off and on again, to see that its ring is the one that changes.",
+      this.role ? "Checking the camera" : "Checking the rings",
+      this.role
+        ? "The light changes its white and goes off and on again, to see that the ring is on it and that the white balance of the camera is really locked."
+        : "Each light goes off and on again, to see that its ring is the one that changes.",
       true,
     );
-    const rig = new Rig({
+    const options = {
       camera: this.camera,
       send: (role, command) => this.send(role, command),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -354,10 +457,26 @@ export class Bench {
       signal: this.abortSignal,
       referenceCalibration: this.plan.reference.calibration,
       onReading: (reading) => this.showReading(reading),
-    });
+    };
+    this.rig = this.role
+      ? new VisitRig({
+          ...options,
+          role: this.role,
+          range: this.plan[this.role].kelvin,
+          profile: this.trip.profile,
+        })
+      : new Rig(options);
 
     try {
-      await calibrate(rig, {
+      if (isReference) {
+        await measureReference(this.rig, {
+          onStep: (step, i) => this.showReferenceStep(step, i),
+        });
+        this.endSession();
+        this.showWalk();
+        return;
+      }
+      await calibrate(this.rig, {
         ...this.plan,
         only: this.only,
         results: this.results,
@@ -370,16 +489,35 @@ export class Bench {
         this.close(error.message || String(error));
         return;
       }
+      const problem = describeAimError(error);
+      if (error.kind === "no-lock" || (error.kind === "not-locked" && !isReference)) {
+        // What was read from the reference is worth nothing either.
+        this.trip.end();
+        this.close(`${problem.title}. ${problem.help}`);
+        return;
+      }
       if (error.kind === "swapped") {
         const { reference, target } = this.markers;
         [this.markers.reference, this.markers.target] = [target, reference];
       }
       try {
-        await this.showAim(describeAimError(error));
+        await this.showAim(problem);
       } catch (failure) {
         this.close(failure.message || String(failure));
       }
     }
+  }
+
+  showReferenceStep({ color }, position) {
+    const total = referenceColors(this.trip.profile).length;
+    this.verdict = h("p.verdict", {}, "Waiting for the light");
+    this.content.replaceChildren(
+      h("div.now", {}, h("h2", {}, formatColor(color)), this.verdict),
+      h("div.progress", { "aria-hidden": "true", style: { "--done": position / total } }, h("i")),
+      h("p.hint", {}, `Reading ${this.plan.reference.name}, ${position + 1} of ${total}`),
+      h("div.actions", { style: { "justify-content": "center" } },
+        h("button.secondary", { type: "button", onclick: () => this.close() }, "Stop")),
+    );
   }
 
   showStep(step) {
@@ -391,6 +529,7 @@ export class Bench {
     }
 
     this.step = step;
+    this.showHalves(true);
     this.direction = null;
     const position = this.steps.findIndex(({ key }) => key === step.key) + 1;
     this.heading = h("h2", {}, stepName(step));
@@ -420,9 +559,16 @@ export class Bench {
   }
 
   showReading(reading) {
-    if (!this.step || this.isClosed) return;
+    const isReference = this.role === "reference";
+    if (this.isClosed || !(isReference ? this.verdict : this.step)) return;
     if (reading.problem) {
       this.verdict.textContent = describeProblem(reading.problem).title;
+      return;
+    }
+    if (isReference) {
+      const total = reading.reference.reduce((sum, v) => sum + v);
+      const shares = reading.reference.map((v) => `${((v / total) * 100).toFixed(1)}%`);
+      this.verdict.textContent = `R ${shares[0]}  G ${shares[1]}  B ${shares[2]}`;
       return;
     }
     // The same side of the scale always means the same color.
@@ -451,7 +597,7 @@ export class Bench {
     const smooth = (this.smooth ||= { reference: [0, 0, 0], target: [0, 0, 0] });
     const even = {};
     for (const role of ROLES) {
-      const { rgb } = frame[role];
+      const { rgb } = frame[role] || this.recall(role) || frame[this.role];
       smooth[role] = smooth[role].map((v, c) => v + (rgb[c] - v) * 0.4);
       const light = luminance(smooth[role]);
       even[role] = smooth[role].map((v) => (light > 0.001 ? v / light : 0));
@@ -464,6 +610,13 @@ export class Bench {
         `color(${this.camera.colorSpace} ${channels.join(" ")})`,
       );
     }
+  }
+
+  /** What was read from the reference for the color that the target shows now. */
+  recall(role) {
+    const asked = role === "reference" && this.step && this.rig?.colors.reference;
+    const frames = asked && this.trip.profile.get(asked);
+    return frames && { rgb: [0, 1, 2].map((c) => mean(frames.map((frame) => frame.rgb[c]))) };
   }
 
   /* What is below the camera */

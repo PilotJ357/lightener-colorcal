@@ -125,6 +125,7 @@ a { color: var(--accent); }
   background: linear-gradient(90deg, var(--reference, #555) 50%, var(--target, #555) 50%) padding-box, var(--surface) border-box;
   box-shadow: 0 0 0 2px var(--rim, transparent); transition: box-shadow .25s;
 }
+.comparator[hidden] + .halves { margin-top: 0; height: 8px; }
 .halves { display: flex; justify-content: space-between; width: 292px; margin-top: -62px; height: 48px; font-size: .8125rem; color: var(--muted); pointer-events: none; }
 .halves span { width: 56px; text-align: left; }
 .halves span:last-child { text-align: right; }

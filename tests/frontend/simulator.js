@@ -120,11 +120,20 @@ export class SimulatedCamera {
     contrast = 0.25,
     frameTime = 80,
     size = 24,
+    /** How much of the picture is lit when there is only one light in it. */
+    coverage = 0.6,
+    /** What happens when asked to lock the white balance: true, false or "ignored". */
+    lockable = true,
+    /** The color of the light that each place has besides the one of its lamp. */
+    places = { reference: [1, 1, 1], target: [1, 1, 1] },
   }) {
     Object.assign(this, {
       lights: { reference, target }, random, geometry, spill, ambient, noise,
       autoExposure, autoWhiteBalance, metering, maxGain, contrast, frameTime, size,
+      lockable, places, coverage,
     });
+    /** The only light in the picture, or null if both are. */
+    this.visiting = null;
     this.time = 0;
     this.exposure = 1;
     this.whiteBalance = [1, 1, 1];
@@ -138,8 +147,23 @@ export class SimulatedCamera {
     return true;
   }
 
+  async lock() {
+    if (this.lockable === true) this.autoWhiteBalance = false;
+    return Boolean(this.lockable);
+  }
+
+  async unlock() {
+    this.autoWhiteBalance = true;
+  }
+
   /** The light that reaches the sensor from each patch. */
   scene(now = this.time) {
+    if (this.visiting) {
+      const role = this.visiting;
+      const room = this.places[role].map((v) => v * this.ambient);
+      const light = this.lights[role].at(now);
+      return { [role]: light.map((v, c) => v * this.geometry[role] + room[c]) };
+    }
     const lights = Object.fromEntries(
       Object.entries(this.lights).map(([role, light]) => [
         role,
@@ -154,9 +178,13 @@ export class SimulatedCamera {
     };
   }
 
-  adapt({ reference, target }) {
-    // Both patches cover part of the frame, and the rest of the wall is darker.
-    const average = reference.map((v, c) => 0.3 * (v + target[c]) + this.ambient);
+  adapt(scene) {
+    // The patches cover part of the frame, and the rest of the wall is darker. A single
+    // light can fill more of it.
+    const share = this.visiting ? this.coverage : 0.3;
+    const average = [0, 1, 2].map(
+      (c) => Object.values(scene).reduce((sum, patch) => sum + share * patch[c], this.ambient),
+    );
     const [wr, wg, wb] = this.whiteBalance;
     const luma = 0.21 * average[0] * wr + 0.72 * average[1] * wg + 0.07 * average[2] * wb;
 
@@ -209,10 +237,9 @@ export class SimulatedCamera {
     this.time += this.frameTime;
     const scene = this.scene();
     this.adapt(scene);
-    return {
-      reference: this.photograph(scene.reference),
-      target: this.photograph(scene.target),
-    };
+    return Object.fromEntries(
+      Object.entries(scene).map(([role, light]) => [role, this.photograph(light)]),
+    );
   }
 }
 

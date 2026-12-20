@@ -7,7 +7,10 @@
     http://127.0.0.1:8765/tests/frontend/harness.html
 
   Options: ?dark, ?http (no camera), ?none (no Lightener), ?clip (overexposed camera),
-  ?limited (target with a short range), ?slow (lights that take their time).
+  ?limited (target with a short range), ?slow (lights that take their time),
+  ?nolock and ?ignored (phones that can't lock the white balance, or only say so).
+
+  With lights in different places, the camera shows the last one that was turned on.
 -->
 <html lang="en">
   <head>
@@ -46,12 +49,17 @@
           green: 0.86,
           gains: [0.7, 1, 1.3],
         }),
+        "light.desk": new SimulatedLight({
+          ...speed, kelvin: (k) => 1e6 / ((1e6 / k) * 1.05), gains: [1.2, 1, 0.8],
+        }),
       };
       const camera = new SimulatedCamera({
         reference: lights["light.wall_sconces"],
         target: lights["light.bedroom_signe"],
         metering: options.has("clip") ? 1.5 : 0.14,
+        lockable: options.has("ignored") ? "ignored" : !options.has("nolock"),
       });
+      const isApart = () => panel.isApart;
 
       /** Draw what the camera sees: two pools of light on a wall. */
       function startScene() {
@@ -68,8 +76,11 @@
           context.fillStyle = color([0, 0, 0], 1);
           context.fillRect(0, 0, canvas.width, canvas.height);
           context.globalCompositeOperation = "lighten";
-          for (const [role, x] of [["reference", 0.3], ["target", 0.7]]) {
-            const radius = Math.min(canvas.width * 0.34, canvas.height * 0.5);
+          const places = camera.visiting
+            ? [[camera.visiting, 0.5]]
+            : [["reference", 0.3], ["target", 0.7]];
+          for (const [role, x] of places) {
+            const radius = Math.min(canvas.width, canvas.height) * (camera.visiting ? 0.9 : 0.34);
             const [cx, cy] = [canvas.width * x, canvas.height * 0.45];
             const gradient = context.createRadialGradient(cx, cy, radius * 0.25, cx, cy, radius);
             for (let i = 0; i <= 8; i++) {
@@ -85,6 +96,11 @@
         const [track] = stream.getVideoTracks();
         const stop = track.stop.bind(track);
         track.stop = () => (clearInterval(timer), stop());
+        track.getCapabilities = () => ({
+          whiteBalanceMode: camera.lockable ? ["manual", "continuous"] : ["continuous"],
+        });
+        track.applyConstraints = async ({ advanced: [{ whiteBalanceMode }] }) =>
+          whiteBalanceMode === "manual" ? camera.lock() : camera.unlock();
         return stream;
       }
       Object.defineProperty(navigator, "mediaDevices", {
@@ -143,6 +159,11 @@
         callService: async (_domain, service, data) => {
           log.push({ service, ...data });
           await wait(20);
+          if (!isApart()) camera.visiting = null;
+          else if (service === "turn_on") {
+            camera.visiting = data.entity_id === "light.wall_sconces" ? "reference" : "target";
+            if (camera.visiting === "target") camera.lights.target = lights[data.entity_id];
+          }
           lights[data.entity_id]?.send(
             {
               on: service === "turn_on",
