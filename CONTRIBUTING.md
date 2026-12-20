@@ -56,6 +56,16 @@ Home Assistant instance running and already configured with the included
 [`configuration.yaml`](./config/configuration.yaml)
 file.
 
+### The calibration panel
+
+The files of the panel are in `custom_components/lightener/frontend`. They are used as they are, with no build step and no dependencies.
+
+```bash
+node --test tests/frontend/*.test.js
+```
+
+The tests run the whole measurement against simulated lights and a simulated phone camera. To use the panel with them, see `tests/frontend/harness.html`.
+
 ## License
 
 By contributing, you agree that your contributions will be licensed under its MIT License.

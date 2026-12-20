@@ -1,0 +1,144 @@
+/** Reads two patches of light from the camera of the phone. */
+
+import { readPatch } from "./measure.js";
+
+const FRAME_INTERVAL = 75;
+const FRAME_TIMEOUT = 5000;
+/** The most pixels to read from each side of a patch. More only heats the phone. */
+const MAX_SIZE = 96;
+
+export const ROLES = ["reference", "target"];
+
+/** Browsers only offer the camera in pages loaded with HTTPS, or from localhost. */
+export const isCameraAvailable = () =>
+  window.isSecureContext && Boolean(navigator.mediaDevices?.getUserMedia);
+
+export class Camera {
+  /** `markers` has the center and radius of each patch, as a share of the picture. */
+  constructor(video, markers, onFrame) {
+    Object.assign(this, { video, markers, onFrame });
+    this.waiting = [];
+    this.canvases = Object.fromEntries(
+      ROLES.map((role) => {
+        const canvas = document.createElement("canvas");
+        // Saturated LEDs don't fit in sRGB. Browsers without P3 ignore this.
+        const options = { willReadFrequently: true, colorSpace: "display-p3" };
+        return [role, canvas.getContext("2d", options)];
+      }),
+    );
+    const attributes = this.canvases.target.getContextAttributes?.();
+    this.colorSpace = attributes?.colorSpace || "srgb";
+  }
+
+  async open(deviceId) {
+    this.close();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        ...(deviceId
+          ? { deviceId: { exact: deviceId } }
+          : { facingMode: { ideal: "environment" } }),
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
+    });
+    this.stream = stream;
+    [this.track] = stream.getVideoTracks();
+    this.track.addEventListener("ended", () => {
+      if (this.stream === stream) this.fail(new Error("The camera was disconnected"));
+    });
+    this.video.srcObject = stream;
+    await this.video.play();
+    if (this.stream === stream) this.loop(stream);
+  }
+
+  close() {
+    this.stream?.getTracks().forEach((track) => track.stop());
+    this.stream = this.track = null;
+    this.video.srcObject = null;
+    this.fail(new Error("The camera was closed"));
+  }
+
+  fail(error) {
+    this.waiting.splice(0).forEach(({ reject }) => reject(error));
+  }
+
+  loop(stream) {
+    let last = 0;
+    const tick = () => {
+      if (this.stream !== stream) return;
+      const now = performance.now();
+      if (now - last >= FRAME_INTERVAL && this.video.videoWidth) {
+        last = now;
+        const frame = this.read();
+        this.waiting.splice(0).forEach(({ resolve }) => resolve(frame));
+        this.onFrame(frame);
+      }
+      schedule();
+    };
+    const schedule = () =>
+      this.video.requestVideoFrameCallback
+        ? this.video.requestVideoFrameCallback(tick)
+        : setTimeout(tick, FRAME_INTERVAL);
+    schedule();
+  }
+
+  read() {
+    const { videoWidth: width, videoHeight: height } = this.video;
+    return Object.fromEntries(
+      ROLES.map((role) => {
+        const { x, y, r } = this.markers[role];
+        const side = Math.max(8, 2 * r * Math.min(width, height));
+        const size = Math.round(Math.min(MAX_SIZE, side));
+        const context = this.canvases[role];
+        if (context.canvas.width !== size) {
+          context.canvas.width = context.canvas.height = size;
+          // Blending pixels would hide the clipped ones.
+          context.imageSmoothingEnabled = false;
+        }
+        const left = Math.max(0, Math.min(width - side, x * width - side / 2));
+        const top = Math.max(0, Math.min(height - side, y * height - side / 2));
+        context.drawImage(this.video, left, top, side, side, 0, 0, size, size);
+        return [role, readPatch(context.getImageData(0, 0, size, size).data, size)];
+      }),
+    );
+  }
+
+  next() {
+    if (!this.stream) return Promise.reject(new Error("The camera is closed"));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("The camera stopped sending pictures")),
+        FRAME_TIMEOUT,
+      );
+      this.waiting.push({
+        resolve: (frame) => (clearTimeout(timer), resolve(frame)),
+        reject: (error) => (clearTimeout(timer), reject(error)),
+      });
+    });
+  }
+
+  /** Lower the exposure, where browsers allow it (Chrome on Android). */
+  async darken() {
+    const range = this.track?.getCapabilities?.().exposureCompensation;
+    if (!range) return false;
+    const current = this.track.getSettings().exposureCompensation ?? 0;
+    const value = Math.max(range.min, current - 1);
+    if (value >= current) return false;
+    try {
+      await this.track.applyConstraints({ advanced: [{ exposureCompensation: value }] });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async list() {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices.filter((device) => device.kind === "videoinput" && device.deviceId);
+  }
+
+  get deviceId() {
+    return this.track?.getSettings().deviceId;
+  }
+}

@@ -105,7 +105,34 @@ For example, if an On/Off Light is configured with "20:0, 50:30, 100:0," it will
 
 ### Color Calibration
 
-Different lights may show the same color in different ways. If you know how a light deviates, you can correct it with the optional "Color calibration (JSON)" field of its configuration:
+Different lights may show the same color in different ways. Lightener can correct that: it keeps reporting the color you asked for, but sends each light the one that looks like it.
+
+The corrections come from the calibration panel, which measures them. You can also [write them by hand](#calibration-format).
+
+#### The calibration panel
+
+Open "Light calibration" in the sidebar **on your phone** (only administrators see it). It compares two lights with the camera, one that is right (the reference) and one that should look like it (the target), and changes the target until they match.
+
+1. Point both lamps at the same white wall or sheet of paper, side by side, and make the room as dark as you can.
+2. Lean the phone on something, so it doesn't move.
+3. Pick the lights, open the camera and drag each ring to the light of its lamp.
+4. Wait. Seven whites and all the colors take a few minutes.
+5. Check the results, and save them.
+
+Good to know:
+
+- **It needs HTTPS.** Browsers don't give the camera to pages with an `http://` address, except for `localhost`. Use [Home Assistant Cloud or your own domain with a certificate](https://www.home-assistant.io/docs/configuration/remote/). Without it, the panel only shows what is saved.
+- **Everything is measured.** Both lights are always in the same picture, and only compared with each other, so the automatic exposure and white balance of the phone don't matter. What can't be measured, because it is overexposed, too dark or out of the range of the light, is left out with the reason, not guessed. Every row of the results opens to show its readings.
+- **Kelvin can't fix a tint.** If a light is pinker or greener than the other one, its Kelvin curve can't correct it. The results say by how much.
+- **Lights with different LEDs** can't match in every color. Two colors that aren't used for the curves check that at the end.
+- The lights go back to how they were when it ends, even if the phone loses its connection. Lights that were off are left off, but they forget the color they had before.
+- Pause whatever else changes these lights meanwhile, such as Adaptive Lighting.
+- Whites and colors are saved separately: measuring one again keeps the other.
+- Lights set up in `configuration.yaml` aren't in the panel, as it can't save to that file.
+
+#### Calibration format
+
+If you already know how a light deviates, use the optional "Color calibration (JSON)" field of its configuration. The panel saves the same format, and shows it to copy it:
 
 ```json
 {

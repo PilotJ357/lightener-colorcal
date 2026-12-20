@@ -1,0 +1,165 @@
+<!doctype html>
+<!--
+  The calibration panel with simulated lights, camera and Home Assistant.
+
+  Serve the root of the repository, and open this file:
+    python3 -m http.server 8765 --bind 127.0.0.1
+    http://127.0.0.1:8765/tests/frontend/harness.html
+
+  Options: ?dark, ?http (no camera), ?none (no Lightener), ?clip (overexposed camera),
+  ?limited (target with a short range), ?slow (lights that take their time).
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Light calibration harness</title>
+    <style>
+      body { margin: 0; }
+      html.dark {
+        color-scheme: dark;
+        --primary-text-color: #e1e1e1; --secondary-text-color: #9b9b9b;
+        --primary-background-color: #111111; --card-background-color: #1c1c1c;
+        --divider-color: rgba(225, 225, 225, 0.12); --primary-color: #03a9f4;
+        --app-header-background-color: #101e24; --app-header-text-color: #e1e1e1;
+      }
+    </style>
+  </head>
+  <body>
+    <script type="module">
+      import "../../custom_components/lightener/frontend/panel.js";
+      import { SimulatedCamera, SimulatedLight } from "./simulator.js";
+
+      const options = new URLSearchParams(location.search);
+      if (options.has("dark")) document.documentElement.classList.add("dark");
+      if (options.has("http")) {
+        Object.defineProperty(window, "isSecureContext", { value: false });
+      }
+
+      const speed = options.has("slow") ? { latency: 900, fade: 600 } : { latency: 60, fade: 60 };
+      const lights = {
+        "light.wall_sconces": new SimulatedLight(speed),
+        "light.bedroom_signe": new SimulatedLight({
+          ...speed,
+          range: options.has("limited") ? [2900, 5200] : [2000, 6500],
+          kelvin: (k) => 1e6 / ((1e6 / k) * 0.85 + 20),
+          green: 0.86,
+          gains: [0.7, 1, 1.3],
+        }),
+      };
+      const camera = new SimulatedCamera({
+        reference: lights["light.wall_sconces"],
+        target: lights["light.bedroom_signe"],
+        metering: options.has("clip") ? 1.5 : 0.14,
+      });
+
+      /** Draw what the camera sees: two pools of light on a wall. */
+      function startScene() {
+        const isPortrait = innerHeight > innerWidth;
+        const canvas = document.createElement("canvas");
+        [canvas.width, canvas.height] = isPortrait ? [720, 1280] : [1280, 720];
+        const context = canvas.getContext("2d");
+        const draw = () => {
+          const scene = camera.scene(performance.now());
+          camera.adapt(scene);
+          const color = (light, share) =>
+            `rgb(${light.map((v, c) => camera.encode(camera.develop(v * share + camera.ambient, c))).join()})`;
+          context.globalCompositeOperation = "source-over";
+          context.fillStyle = color([0, 0, 0], 1);
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          context.globalCompositeOperation = "lighten";
+          for (const [role, x] of [["reference", 0.3], ["target", 0.7]]) {
+            const radius = Math.min(canvas.width * 0.34, canvas.height * 0.5);
+            const [cx, cy] = [canvas.width * x, canvas.height * 0.45];
+            const gradient = context.createRadialGradient(cx, cy, radius * 0.25, cx, cy, radius);
+            for (let i = 0; i <= 8; i++) {
+              gradient.addColorStop(i / 8, color(scene[role], (1 - (i / 8) ** 2) ** 2));
+            }
+            context.fillStyle = gradient;
+            context.fillRect(cx - radius, cy - radius, 2 * radius, 2 * radius);
+          }
+        };
+        draw();
+        const timer = setInterval(draw, 50);
+        const stream = canvas.captureStream(20);
+        const [track] = stream.getVideoTracks();
+        const stop = track.stop.bind(track);
+        track.stop = () => (clearInterval(timer), stop());
+        return stream;
+      }
+      Object.defineProperty(navigator, "mediaDevices", {
+        value: { getUserMedia: async () => startScene(), enumerateDevices: async () => [] },
+      });
+
+      const light = (name, modes, more = {}) => ({
+        state: "on",
+        attributes: { friendly_name: name, supported_color_modes: modes, ...more },
+      });
+      const white = { min_color_temp_kelvin: 2000, max_color_temp_kelvin: 6500 };
+      const states = {
+        "light.living_room": light("Living room", ["color_temp", "rgb"], white),
+        "light.wall_sconces": light("Wall sconces", ["color_temp", "rgb"], white),
+        "light.bedroom_signe": light("Bedroom Signe", ["color_temp", "rgb"], {
+          min_color_temp_kelvin: lights["light.bedroom_signe"].range[0],
+          max_color_temp_kelvin: lights["light.bedroom_signe"].range[1],
+        }),
+        "light.desk": light("Desk strip", ["rgb"]),
+        "light.hall": light("Hall", ["brightness"]),
+        "light.kitchen": light("Kitchen spots", ["color_temp"], white),
+      };
+      const groups = options.has("none") ? [] : [
+        {
+          entry_id: "1",
+          name: "Living room",
+          entity_id: "light.living_room",
+          lights: ["light.bedroom_signe", "light.wall_sconces", "light.desk", "light.hall"].map(
+            (entity_id) => ({ entity_id, color_calibration: {} }),
+          ),
+        },
+      ];
+
+      window.log = [];
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const hass = {
+        states,
+        config: options.has("external") ? { external_url: "https://home.example.org" } : {},
+        connection: Object.assign(new EventTarget(), {
+          subscribeMessage: async (_callback, message) => {
+            log.push(message);
+            return async () => log.push({ type: "end session" });
+          },
+        }),
+        callWS: async (message) => {
+          log.push(message);
+          if (message.type === "lightener/calibration/list") return structuredClone(groups);
+          const target = groups[0].lights.find((l) => l.entity_id === message.entity_id);
+          target.color_calibration = Object.fromEntries(
+            Object.entries({ ...target.color_calibration, ...message.color_calibration }).filter(
+              ([, value]) => Object.keys(value).length,
+            ),
+          );
+          return structuredClone(target.color_calibration);
+        },
+        callService: async (_domain, service, data) => {
+          log.push({ service, ...data });
+          await wait(20);
+          lights[data.entity_id]?.send(
+            {
+              on: service === "turn_on",
+              brightness: data.brightness,
+              kelvin: data.color_temp_kelvin,
+              rgb: data.rgb_color,
+            },
+            performance.now(),
+          );
+        },
+      };
+
+      const panel = document.createElement("lightener-calibration-panel");
+      panel.narrow = innerWidth < 870;
+      panel.hass = hass;
+      document.body.append(panel);
+      window.panel = panel;
+    </script>
+  </body>
+</html>
