@@ -94,8 +94,12 @@ export function describeAimError(error) {
       };
     case "not-locked":
       return {
-        title: "The camera kept correcting the colors",
-        help: "It accepted to lock its white balance, but a test showed that it didn't, or that the light doesn't change its white. Readings of two lights in different places would mean nothing. Lights that fit in one picture still work.",
+        title: error.change === undefined
+          ? `The light only showed ${Math.round((100 * error.seen) / error.expected)}% of its change of white`
+          : `The same white looked ${formatPercent(error.change)} different a few seconds later`,
+        help: `${error.change === undefined
+          ? "The camera may be correcting the colors, or other lights reach the paper."
+          : "The phone moved, or the camera corrects the colors even though its white balance is locked."} Fill the ring with white paper only, turn off every other lamp, and lean the phone on something. If there is a camera to choose, take one with a single lens. Lights that fit in one picture don't need any of this.`,
       };
     case "drifted":
       return {

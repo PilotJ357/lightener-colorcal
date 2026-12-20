@@ -157,11 +157,12 @@ async function checkVisit(rig) {
   await rig.wait(rig.latency + ADAPTING);
   const third = await rig.steady();
   const expected = CHANGE_PER_MIRED * distance(far.kelvin);
-  if (
-    Math.abs(third - second) > TOLERANCE ||
-    Math.abs(second - first) < MIN_CHANGE * expected
-  ) {
-    throw new AimError("not-locked");
+  const seen = Math.abs(second - first);
+  if (seen < MIN_CHANGE * expected) {
+    throw new AimError("not-locked", { seen, expected });
+  }
+  if (Math.abs(third - second) > TOLERANCE) {
+    throw new AimError("not-locked", { change: third - second });
   }
   return { foreign: { [role]: darkest }, latency: rig.latency };
 }

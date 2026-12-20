@@ -111,7 +111,7 @@ export class Bench {
     }
     this.showMessage("Starting the camera", "Allow the camera if your browser asks.");
     try {
-      await this.camera.open();
+      await this.camera.openSteady();
     } catch (error) {
       this.close(describeCameraError(error));
       return;

@@ -95,6 +95,13 @@ class LightenerCalibrationPanel extends HTMLElement {
     page.querySelector("h2")?.focus({ preventScroll: true });
   }
 
+  /** Go back to a control that was replaced, for those who use a keyboard. */
+  refocus(selector) {
+    // On phones, focusing a list opens it again.
+    if (window.matchMedia("(hover: none)").matches) return;
+    this.shadowRoot.querySelector(selector).focus();
+  }
+
   endTrip() {
     this.trip?.end();
     this.trip = null;
@@ -186,7 +193,7 @@ class LightenerCalibrationPanel extends HTMLElement {
         onchange: () => {
           [this.entryId, this.targetId] = targetSelect.value.split("|");
           this.showSetup();
-          this.shadowRoot.getElementById("target").focus();
+          this.refocus("#target");
         },
         id: "target",
       },
@@ -215,7 +222,7 @@ class LightenerCalibrationPanel extends HTMLElement {
         onchange: () => {
           this.referenceId = referenceSelect.value;
           this.showSetup();
-          this.shadowRoot.getElementById("reference").focus();
+          this.refocus("#reference");
         },
         id: "reference",
       },
@@ -341,7 +348,7 @@ class LightenerCalibrationPanel extends HTMLElement {
             this.isApart = isApart;
             this.endTrip();
             this.showSetup();
-            this.shadowRoot.querySelector("[name=place]:checked").focus();
+            this.refocus("[name=place]:checked");
           },
         }),
         h("b", {}, title),

@@ -13,6 +13,20 @@ export const ROLES = ["reference", "target"];
 export const isCameraAvailable = () =>
   window.isSecureContext && Boolean(navigator.mediaDevices?.getUserMedia);
 
+/**
+ * The camera to use instead of one that combines several lenses, or undefined.
+ *
+ * iPhones offer "Back Dual Wide Camera" and the like first. They change of lens by
+ * themselves, depending on the light and the distance, and with it the white balance
+ * changes, even if it is locked:
+ * https://developer.apple.com/documentation/avfoundation/avcapturedevice/devicetype-swift.struct/builtindualwidecamera
+ */
+export function findSingleLens(devices, deviceId) {
+  const current = devices.find((device) => device.deviceId === deviceId);
+  if (!/\b(dual|triple)\b/i.test(current?.label || "")) return undefined;
+  return devices.find(({ label }) => /^back camera$/i.test(label.trim()));
+}
+
 export class Camera {
   /** `markers` has the center and radius of each patch, as a share of the picture. */
   constructor(video, markers = {}, onFrame = () => {}) {
@@ -55,6 +69,14 @@ export class Camera {
     this.video.srcObject = stream;
     await this.video.play();
     if (this.stream === stream) this.loop(stream);
+  }
+
+  /** Open the camera of the back, avoiding the ones that change of lens. */
+  async openSteady() {
+    await this.open();
+    // The names are only known once there is permission to use the camera.
+    const single = findSingleLens(await this.list().catch(() => []), this.deviceId);
+    if (single && this.stream) await this.open(single.deviceId);
   }
 
   get isLive() {

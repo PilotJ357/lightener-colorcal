@@ -8,6 +8,8 @@ import {
   isUsable,
   plannedKelvins,
 } from "../../custom_components/lightener/frontend/calibrate.js";
+import { findSingleLens } from "../../custom_components/lightener/frontend/camera.js";
+import { describeAimError } from "../../custom_components/lightener/frontend/report.js";
 import { applyKelvin, applyRgb } from "../../custom_components/lightener/frontend/measure.js";
 import {
   measureReference,
@@ -160,7 +162,19 @@ test("a phone that can't lock its white balance is refused", () =>
   fails({ camera: { lockable: false } }, ({ kind }) => assert.equal(kind, "no-lock")));
 
 test("a phone that only says it locked its white balance is caught", () =>
-  fails({ camera: { lockable: "ignored" } }, ({ kind }) => assert.equal(kind, "not-locked")));
+  fails({ camera: { lockable: "ignored" } }, (error) => {
+    assert.equal(error.kind, "not-locked");
+    assert.doesNotMatch(JSON.stringify(describeAimError(error)), /NaN|undefined/);
+  }));
+
+test("cameras that change of lens are avoided", () => {
+  const devices = ["Front Camera", "Back Dual Wide Camera", "Back Ultra Wide Camera", "Back Camera"]
+    .map((label, i) => ({ label, deviceId: String(i) }));
+  assert.equal(findSingleLens(devices, "1").deviceId, "3");
+  assert.equal(findSingleLens(devices, "3"), undefined);
+  assert.equal(findSingleLens(devices.slice(0, 2), "1"), undefined);
+  assert.equal(findSingleLens([{ label: "camera2 0, facing back", deviceId: "0" }], "0"), undefined);
+});
 
 test("a white balance that changes later is caught", async () => {
   const lamp = new SimulatedLight();
