@@ -226,7 +226,14 @@ async def test_remove_device(
 
     # Call the websocket API to remove the config entry from the device.
     ws = await hass_ws_client(hass)
-    ws_result = await ws.remove_device(device_id, config_entry_id)
+    await ws.send_json_auto_id(
+        {
+            "type": "config/device_registry/remove_config_entry",
+            "config_entry_id": config_entry_id,
+            "device_id": device_id,
+        }
+    )
+    ws_result = await ws.receive_json()
 
     # It should succeed and return a result payload.
     assert ws_result["type"] == "result"

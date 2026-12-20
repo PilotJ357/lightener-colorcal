@@ -35,7 +35,16 @@ Lightener makes this magic possible.
 
 ### Using HACS (recommended)
 
-Simply search for `Lightener` in HACS and easily install it.
+This fork is not in the default HACS list: searching for `Lightener` there finds the [original one](https://github.com/fredck/lightener), without color calibration. Instead, add this repository:
+
+1. In HACS, open the three dots menu and select "Custom repositories".
+2. Enter `https://github.com/PilotJ357/lightener-colorcal`, with the type "Integration".
+3. Search for `Lightener`, pick the one from this repository and download it.
+4. Restart Home Assistant.
+
+Both versions use the same `lightener` domain, so you can't have them installed at the same time.
+
+Home Assistant 2025.10.1 or newer is required.
 
 ### Manual
 
@@ -94,6 +103,54 @@ The configuration of On/Off Lights is similar to dimmable lights. The difference
 
 For example, if an On/Off Light is configured with "20:0, 50:30, 100:0," it will be set to off when the Lightener is in the brightness range of 0-20% or when it reaches 100%. Between 21-99%, the light will be on.
 
+### Color Calibration
+
+Different lights may show the same color in different ways. If you know how a light deviates, you can correct it with the optional "Color calibration (JSON)" field of its configuration:
+
+```json
+{
+  "color_temp": { "2700": "2550", "6500": "6350" },
+  "rgb": {
+    "r": { "0": "0", "255": "242" },
+    "b": { "0": "0", "128": "115", "255": "230" }
+  }
+}
+```
+
+Every entry means "when this value is requested: send this one to the light". Values between the entries are calculated, as with brightness. Everything is optional, so include only what you need.
+
+- **`color_temp`**: color temperatures in Kelvin, from 1000 to 20000. Unless you define entries that reach them, 1800 and 6500 stay as they are. Beyond the first and last entries, their correction is kept.
+- **`rgb`**: the red (`r`), green (`g`) and blue (`b`) channels, from 0 to 255. Unless you define them, 0 and 255 stay as they are.
+
+In the example, when the room is set to 2700K, the light is sent 2550K. The Lightener light itself still reports 2700K.
+
+Good to know:
+
+- The `rgb` correction works with all kinds of color lights. For RGBW and RGBWW lights, the white channels are not corrected.
+- It only changes the color, not the brightness, in lights which use hue/saturation or xy colors (most Zigbee and Hue lights). Use the brightness mapping for that.
+- `color_temp` and `rgb` are independent: `rgb` is not applied when setting a color temperature.
+
+When using `configuration.yaml`, the calibration goes next to the brightness mapping:
+
+```yaml
+light:
+  - platform: lightener
+    lights:
+      living_room:
+        friendly_name: "Living Room"
+        entities:
+          light.ceiling: # Brightness only
+            60: 0
+          light.sofa_lamp: # Brightness and color calibration
+            brightness:
+              20: 0
+              60: 100
+            color_calibration:
+              color_temp:
+                2700: 2550
+                6500: 6350
+```
+
 ### Tips
 
 - A light doesn't have to always go to 100%. If you don't want it to exceed, for example, 80%, you can configure it with `100:80`.
@@ -104,6 +161,6 @@ For example, if an On/Off Light is configured with "20:0, 50:30, 100:0," it will
 Have fun!
 
 [hacs]: https://github.com/hacs/integration
-[hacsbadge]: https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=for-the-badge
+[hacsbadge]: https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=for-the-badge
 [releases-shield]: https://img.shields.io/github/release/PilotJ357/lightener-colorcal.svg?style=for-the-badge
 [releases]: https://github.com/PilotJ357/lightener-colorcal/releases

@@ -306,8 +306,22 @@ async def test_step_light_configuration_color_calibration_validation(
     await assert_color_cal(False, '{"rgb": "not_an_object"}')
     await assert_color_cal(False, '{"rgb": {"x": {}}}')
 
+    # Invalid values
+    await assert_color_cal(False, '{"color_temp": 5}')
+    await assert_color_cal(False, '{"color_temp": [1]}')
+    await assert_color_cal(False, '{"color_temp": {"2700": "warm"}}')
+    await assert_color_cal(False, '{"color_temp": {"2700": null}}')
+    await assert_color_cal(False, '{"color_temp": {"2700": NaN}}')
+    await assert_color_cal(False, '{"color_temp": {"2700": true}}')
+    await assert_color_cal(False, '{"color_temp": {"2700": "999"}}')
+    await assert_color_cal(False, '{"color_temp": {"2700": "20001"}}')
+    await assert_color_cal(False, '{"rgb": {"r": "x"}}')
+    await assert_color_cal(False, '{"rgb": {"r": {"255": "256"}}}')
+    await assert_color_cal(False, '{"rgb": {"r": {"255": "-1"}}}')
+
     # Valid cases
     await assert_color_cal(True, "")
+    await assert_color_cal(True, '{"color_temp": {"2700": 2550}}')
     await assert_color_cal(True, "{}")
     await assert_color_cal(True, '{"color_temp": {"2700": "2550"}}')
     await assert_color_cal(True, '{"rgb": {"r": {"0": "0", "255": "240"}}}')
@@ -315,6 +329,49 @@ async def test_step_light_configuration_color_calibration_validation(
         True,
         '{"color_temp": {"2700": "2550"}, "rgb": {"r": {}, "g": {}, "b": {}}}',
     )
+
+
+async def test_step_light_configuration_error_without_brightness(
+    hass: HomeAssistant,
+) -> None:
+    """Test that errors are shown when the (optional) brightness is not sent."""
+
+    result = await hass.config_entries.flow.async_init(
+        const.DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input={"name": "Test Name"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input={"controlled_entities": ["light.test1"]}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input={"color_calibration": "{bad"}
+    )
+
+    assert result["errors"] == {"color_calibration": "invalid_color_calibration"}
+
+
+async def test_options_flow_missing_light(hass: HomeAssistant) -> None:
+    """Test that lights which don't exist anymore can still be configured."""
+
+    entry = MockConfigEntry(
+        domain=const.DOMAIN,
+        version=3,
+        unique_id=str(uuid4()),
+        data={CONF_FRIENDLY_NAME: "Test", CONF_ENTITIES: {"light.gone": {}}},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={"controlled_entities": ["light.gone"]}
+    )
+
+    assert result["step_id"] == "light_configuration"
+    assert result["description_placeholders"]["light_name"] == "light.gone"
+    assert result["description_placeholders"]["current_brightness"] == "?"
 
 
 def get_default(form: FlowResult, key: str) -> Any:

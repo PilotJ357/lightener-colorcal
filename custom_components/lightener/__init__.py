@@ -19,9 +19,7 @@ PLATFORMS = [Platform.LIGHT]
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up platform from a config entry."""
 
-    hass.async_create_task(
-        hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    )
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
 
@@ -87,8 +85,10 @@ async def async_migrate_data(
 
     if version == 2:
         new_data = dict(data)
-        for entity_data in new_data.get("entities", {}).values():
-            entity_data.setdefault("color_calibration", {})
+        new_data["entities"] = {
+            entity: {"color_calibration": {}, **entity_data}
+            for entity, entity_data in data.get("entities", {}).items()
+        }
         return new_data
 
     # Otherwise return a copy of the data.

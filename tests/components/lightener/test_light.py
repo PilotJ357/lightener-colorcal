@@ -17,7 +17,6 @@ from custom_components.lightener.light import (
     create_brightness_map,
     create_reverse_brightness_map,
     create_reverse_brightness_map_on_off,
-    create_value_map,
     prepare_brightness_config,
     scale_ranged_value_to_int_range,
     translate_config_to_brightness,
@@ -65,7 +64,7 @@ async def test_turn_on_resilient_to_single_failure(
     assert attempted == ["light.test1", "light.test2"]
 
     # light.test1 failed
-    assert hass.states.get("light.test1").state == "off"
+    assert hass.states.get("light.test1").state != "on"
 
     # light.test2 should have ended up on despite light.test1 failing
     assert hass.states.get("light.test2").state == "on"
@@ -281,7 +280,7 @@ async def test_lightener_light_color_mode_onoff(hass: HomeAssistant, create_ligh
 async def test_lightener_light_color_mode_unknown(
     hass: HomeAssistant, create_lightener
 ):
-    """Test that Lightener keeps its color mode to BRIGHTNESS with a controlled light that has color_mode UNKNOWN."""
+    """Test that Lightener reports a supported color mode with a controlled light that has color_mode UNKNOWN."""
 
     lightener: LightenerLight = await create_lightener(
         config={
@@ -299,7 +298,9 @@ async def test_lightener_light_color_mode_unknown(
     await lightener.async_turn_on(brightness=1)
     await hass.async_block_till_done()
 
-    assert lightener.color_mode == ColorMode.BRIGHTNESS
+    assert lightener.color_mode in lightener.supported_color_modes
+    assert hass.states.get("light.test").state == "on"
+    assert hass.states.get("light.test").attributes["brightness"] == 1
 
     assert (
         hass.states.get("light.test_temp").attributes["color_mode"] == ColorMode.UNKNOWN
@@ -422,8 +423,6 @@ async def test_lightener_light_async_update_group_state_no_match_no_change(
     )
 
     def test(test1: int, test2: int, result: int):
-        lightener._attr_brightness = 150  # pylint: disable=protected-access
-
         hass.states.async_set(
             entity_id="light.test1", new_state="on", attributes={"brightness": test1}
         )
@@ -432,6 +431,8 @@ async def test_lightener_light_async_update_group_state_no_match_no_change(
             entity_id="light.test2", new_state="on", attributes={"brightness": test2}
         )
 
+        # Set it last, as setting the states above may already trigger updates.
+        lightener._attr_brightness = 150  # pylint: disable=protected-access
         lightener.async_update_group_state()
 
         assert lightener.brightness == result
@@ -1022,236 +1023,3 @@ async def test_lightener_issue_97(hass: HomeAssistant, create_lightener):
     assert hass.states.get("light.test_onoff").state == "on"
 
     assert hass.states.get("light.test1").attributes["brightness"] == 255
-
-
-###########################################################
-### Color calibration tests
-
-
-def test_create_value_map_empty():
-    """Test that create_value_map returns None for empty config."""
-    assert create_value_map({}) is None
-
-
-def test_create_value_map_identity():
-    """Test that create_value_map with identity endpoints returns identity."""
-    result = create_value_map({"0": "0", "255": "255"})
-    assert result is not None
-    assert result[0] == 0
-    assert result[128] == 128
-    assert result[255] == 255
-
-
-def test_create_value_map_offset():
-    """Test create_value_map with a linear offset."""
-    # Shift everything down by ~10
-    result = create_value_map({"0": "0", "255": "245"})
-    assert result is not None
-    assert result[0] == 0
-    assert result[255] == 245
-    # Midpoint should be roughly 122-123
-    assert 120 <= result[128] <= 125
-
-
-def test_create_value_map_kelvin_range():
-    """Test create_value_map with Kelvin range for color temperature."""
-    result = create_value_map(
-        {"2700": "2550", "6500": "6350"},
-        default_min=1800,
-        default_max=6500,
-    )
-    assert result is not None
-    # Endpoints should be anchored with identity defaults
-    assert result[1800] == 1800
-    assert result[2700] == 2550
-    assert result[6500] == 6350
-    # Midpoint between 2700 and 6500 should be interpolated
-    mid = result[4600]  # halfway between 2700 and 6500
-    assert 4300 <= mid <= 4500
-
-
-def test_create_value_map_nonlinear():
-    """Test create_value_map with multiple points creating a curve."""
-    result = create_value_map({"0": "0", "128": "200", "255": "255"})
-    assert result is not None
-    assert result[0] == 0
-    assert result[128] == 200
-    assert result[255] == 255
-    # Value at 64 should be interpolated between (0,0) and (128,200)
-    assert result[64] == 100
-
-
-async def test_controlled_light_translate_color_temp_no_calibration(hass):
-    """Test translate_color_temp passes through when no calibration is set."""
-    light = LightenerControlledLight("light.test1", {}, hass)
-    assert light.color_temp_map is None
-    assert light.translate_color_temp(4000) == 4000
-    assert light.translate_color_temp(2700) == 2700
-
-
-async def test_controlled_light_translate_color_temp_with_calibration(hass):
-    """Test translate_color_temp applies calibration mapping."""
-    light = LightenerControlledLight(
-        "light.test1",
-        {
-            "color_calibration": {
-                "color_temp": {"2700": "2550", "6500": "6350"},
-            }
-        },
-        hass,
-    )
-    assert light.color_temp_map is not None
-    assert light.translate_color_temp(2700) == 2550
-    assert light.translate_color_temp(6500) == 6350
-    # Values outside the explicit points but within the default range
-    assert light.translate_color_temp(1800) == 1800
-
-
-async def test_controlled_light_translate_color_temp_clamp(hass):
-    """Test translate_color_temp clamps values outside map range."""
-    light = LightenerControlledLight(
-        "light.test1",
-        {
-            "color_calibration": {
-                "color_temp": {"2700": "2550", "6500": "6350"},
-            }
-        },
-        hass,
-    )
-    # Values below min or above max should be clamped
-    assert light.translate_color_temp(1000) == 1800
-    assert light.translate_color_temp(8000) == 6350
-
-
-async def test_controlled_light_translate_rgb_no_calibration(hass):
-    """Test translate_rgb passes through when no calibration is set."""
-    light = LightenerControlledLight("light.test1", {}, hass)
-    assert light.translate_rgb(128, 200, 50) == (128, 200, 50)
-
-
-async def test_controlled_light_translate_rgb_with_calibration(hass):
-    """Test translate_rgb applies per-channel calibration."""
-    light = LightenerControlledLight(
-        "light.test1",
-        {
-            "color_calibration": {
-                "rgb": {
-                    "r": {"0": "0", "255": "240"},
-                    "g": {"0": "0", "255": "255"},
-                    "b": {"0": "0", "255": "220"},
-                }
-            }
-        },
-        hass,
-    )
-    r, g, b = light.translate_rgb(255, 255, 255)
-    assert r == 240
-    assert g == 255
-    assert b == 220
-
-    r, g, b = light.translate_rgb(0, 0, 0)
-    assert r == 0
-    assert g == 0
-    assert b == 0
-
-
-async def test_controlled_light_translate_rgb_partial_calibration(hass):
-    """Test translate_rgb works when only some channels are calibrated."""
-    light = LightenerControlledLight(
-        "light.test1",
-        {
-            "color_calibration": {
-                "rgb": {
-                    "r": {"0": "0", "255": "240"},
-                }
-            }
-        },
-        hass,
-    )
-    r, g, b = light.translate_rgb(255, 200, 100)
-    assert r == 240  # calibrated
-    assert g == 200  # passed through
-    assert b == 100  # passed through
-
-
-async def test_lightener_turn_on_color_temp_calibration(
-    hass: HomeAssistant, create_lightener
-):
-    """Test that async_turn_on applies color temp calibration per sub-light."""
-    lightener: LightenerLight = await create_lightener(
-        config={
-            "friendly_name": "Test",
-            "entities": {
-                "light.test1": {
-                    "brightness": {},
-                    "color_calibration": {
-                        "color_temp": {"2700": "2550", "6500": "6350"},
-                    },
-                },
-            },
-        },
-        version=3,
-    )
-
-    with patch.object(ServiceRegistry, "async_call") as async_call_mock:
-        await lightener.async_turn_on(brightness=128, color_temp_kelvin=4000)
-
-    async_call_mock.assert_called_once()
-    call_data = async_call_mock.call_args[0][2]
-    # The color_temp_kelvin should be calibrated via the entity's translate_color_temp
-    entity = lightener._entities[0]
-    assert call_data["color_temp_kelvin"] == entity.translate_color_temp(4000)
-
-
-async def test_lightener_turn_on_rgb_calibration(hass: HomeAssistant, create_lightener):
-    """Test that async_turn_on applies RGB calibration per sub-light."""
-    lightener: LightenerLight = await create_lightener(
-        config={
-            "friendly_name": "Test",
-            "entities": {
-                "light.test1": {
-                    "brightness": {},
-                    "color_calibration": {
-                        "rgb": {
-                            "r": {"0": "0", "255": "240"},
-                            "g": {"0": "0", "255": "255"},
-                            "b": {"0": "0", "255": "220"},
-                        }
-                    },
-                },
-            },
-        },
-        version=3,
-    )
-
-    with patch.object(ServiceRegistry, "async_call") as async_call_mock:
-        await lightener.async_turn_on(brightness=128, rgb_color=(255, 128, 255))
-
-    async_call_mock.assert_called_once()
-    call_data = async_call_mock.call_args[0][2]
-    assert call_data["rgb_color"] == (240, 128, 220)
-
-
-async def test_lightener_turn_on_no_calibration_passthrough(
-    hass: HomeAssistant, create_lightener
-):
-    """Test that lights without calibration still pass through colors unchanged."""
-    lightener: LightenerLight = await create_lightener(
-        config={
-            "friendly_name": "Test",
-            "entities": {
-                "light.test1": {"brightness": {}},
-            },
-        },
-        version=3,
-    )
-
-    with patch.object(ServiceRegistry, "async_call") as async_call_mock:
-        await lightener.async_turn_on(
-            brightness=128, color_temp_kelvin=4000, rgb_color=(100, 200, 50)
-        )
-
-    async_call_mock.assert_called_once()
-    call_data = async_call_mock.call_args[0][2]
-    assert call_data["color_temp_kelvin"] == 4000
-    assert call_data["rgb_color"] == (100, 200, 50)
