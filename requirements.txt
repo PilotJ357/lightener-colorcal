@@ -4,3 +4,6 @@ ruff==0.14.0
 
 # For tests. It pins the matching versions of Home Assistant (2026.10.4) and pytest.
 pytest_homeassistant_custom_component==0.13.375
+
+# The version that Home Assistant pins. Its test fixtures don't work with 10.0.0.
+habluetooth==7.1.2
