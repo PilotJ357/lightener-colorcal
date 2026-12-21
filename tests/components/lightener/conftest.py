@@ -1,14 +1,20 @@
 """Fixtures for testing."""
 
+import asyncio
 from collections.abc import Callable
+from typing import Any
 from uuid import uuid4
 
 import pytest
-from homeassistant.components.light import DOMAIN as LIGHT_DOMAIN
+from homeassistant.components.light import ColorMode, LightEntity
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockEntityPlatform,
+)
 
 from custom_components.lightener.light import LightenerLight
 
@@ -25,29 +31,26 @@ def auto_enable_custom_integrations(
 async def setup_test_lights(hass: HomeAssistant):
     """Register test lights used in tests."""
 
-    template_lights = {
-        test: {
+    lights = [
+        {
             "unique_id": test,
-            "friendly_name": test,
-            "turn_on": None,
-            "turn_off": None,
-            "set_level": None,
+            "name": test,
+            "default_entity_id": f"light.{test}",
+            "turn_on": [],
+            "turn_off": [],
+            "set_level": [],
         }
         for test in ["test1", "test2", "test_onoff", "test_temp"]
-    }
+    ]
 
     # Make test_onoff support on/off only
-    del template_lights["test_onoff"]["set_level"]
+    del lights[2]["set_level"]
 
-    # Makte test_temp support rgb and temperature
-    template_lights["test_temp"]["set_rgb"] = None
-    template_lights["test_temp"]["set_temperature"] = None
+    # Make test_temp support rgb and temperature
+    lights[3]["set_rgb"] = []
+    lights[3]["set_temperature"] = []
 
-    await async_setup_component(
-        hass,
-        LIGHT_DOMAIN,
-        {LIGHT_DOMAIN: [{"platform": "template", "lights": template_lights}]},
-    )
+    await async_setup_component(hass, "template", {"template": [{"light": lights}]})
     await hass.async_block_till_done()
 
 
@@ -86,3 +89,55 @@ async def create_lightener(
         return platform[0].entities["light.test"]
 
     return creator
+
+
+class FakeLight(LightEntity):
+    """A light which reports back what it is sent, as a real one does."""
+
+    _attr_should_poll = False
+    _attr_is_on = False
+    _attr_brightness = 255
+    _attr_min_color_temp_kelvin = 2000
+    _attr_max_color_temp_kelvin = 9000
+
+    def __init__(self, name: str, *color_modes: ColorMode) -> None:
+        """Initialize the light."""
+        self.entity_id = f"light.{name}"
+        self._attr_name = name
+        self._attr_supported_color_modes = set(color_modes)
+        self._attr_color_mode = color_modes[0]
+        self.calls: list[dict] = []
+        self.fail_turn_off = False
+        self.blocker: asyncio.Event | None = None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Turn on and store the received attributes."""
+        if self.blocker:
+            await self.blocker.wait()
+        self.calls.append(kwargs)
+        self._attr_is_on = True
+        for attribute, value in kwargs.items():
+            mode = attribute.removesuffix("_kelvin").removesuffix("_color")
+            if mode in self._attr_supported_color_modes:
+                self._attr_color_mode = ColorMode(mode)
+            setattr(self, f"_attr_{attribute}", value)
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Turn off or fail."""
+        if self.fail_turn_off:
+            raise HomeAssistantError("Failed to turn off")
+        self._attr_is_on = False
+        self.async_write_ha_state()
+
+
+@pytest.fixture
+async def add_lights(hass: HomeAssistant) -> Callable:
+    """Create a function used to register fake lights."""
+
+    async def add(*lights: FakeLight) -> None:
+        platform = MockEntityPlatform(hass, domain="light", platform_name="fake")
+        await platform.async_add_entities(lights)
+        await hass.async_block_till_done()
+
+    return add

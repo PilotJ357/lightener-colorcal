@@ -133,6 +133,8 @@ The config flow's JSON paste field accepts the `color_temp`/`rgb` subset directl
 
 ## Phase 2 — Full Color Mode Coverage + Reverse Mapping
 
+> **Status:** done, except for the `w`/`ww` maps of step 10 and the measurement app of step 12. See `custom_components/lightener/calibration.py`.
+
 ### Step 9: HS/XY color support
 When `hs_color` or `xy_color` is in `entity_data`, convert to RGB via HA's `homeassistant.util.color` utilities, apply RGB calibration maps, and convert back. No separate HS/XY calibration curves needed.
 

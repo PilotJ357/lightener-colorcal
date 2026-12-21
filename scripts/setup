@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # This should match the version used by HA core
-PY_VERSION=${PY_VERSION:-3.13.2}
+PY_VERSION=${PY_VERSION:-3.14.5}
 
 DEBIAN_FRONTEND=noninteractive
 
