@@ -3,15 +3,17 @@
 import asyncio
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from homeassistant.components.light import ColorMode
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.lightener.calibration import ColorCalibration
-from custom_components.lightener.const import DOMAIN
+from custom_components.lightener.const import DATA_BUSY, DOMAIN
 
 from .conftest import FakeLight
 
@@ -261,6 +263,196 @@ async def test_session_survives_broken_lights(
 
     assert hass.states.get("light.on").attributes["rgb_color"] == (1, 2, 3)
     assert "Could not restore `light.off`" in caplog.text
+
+
+async def end(client, session: dict) -> None:
+    """End a session."""
+    await client.send_json_auto_id(
+        {"type": "unsubscribe_events", "subscription": session["id"]}
+    )
+    assert (await client.receive_json())["success"] is True
+
+
+@pytest.mark.parametrize("error", [HomeAssistantError("No"), TimeoutError()])
+async def test_light_goes_off_without_its_neutral_color(
+    hass: HomeAssistant, hass_ws_client, entry, lights, error
+) -> None:
+    """Test that a light which was off doesn't stay on if its color can't be reset."""
+    client = await hass_ws_client(hass)
+    session = await send(client, "session", entity_ids=["light.off"])
+    await call(hass, "off", color_temp_kelvin=6500)
+
+    lights[1].turn_on_error = error
+    await end(client, session)
+    await hass.async_block_till_done()
+
+    assert hass.states.get("light.off").state == "off"
+
+
+async def test_lights_are_released_one_by_one(
+    hass: HomeAssistant, hass_ws_client, entry, lights, monkeypatch
+) -> None:
+    """Test that each light is busy until it is restored, whatever happens to others."""
+    client = await hass_ws_client(hass)
+    session = await send(client, "session", entity_ids=["light.on", "light.white"])
+    await call(hass, "white", brightness=255)
+    await call(hass, "on", color_temp_kelvin=6500)
+
+    # Not an error of Home Assistant, but integrations do raise others.
+    monkeypatch.setattr(lights[3], "async_turn_off", AsyncMock(side_effect=KeyError))
+    lights[0].blocker = asyncio.Event()
+    await end(client, session)
+    await asyncio.sleep(0.05)
+    assert hass.data[DATA_BUSY] == {"light.on"}
+
+    lights[0].blocker.set()
+    await hass.async_block_till_done()
+    assert hass.data[DATA_BUSY] == set()
+    assert hass.states.get("light.on").attributes["rgb_color"] == (1, 2, 3)
+
+
+@pytest.mark.parametrize("name", ["on", "off"])
+async def test_hung_light_is_released(
+    hass: HomeAssistant, hass_ws_client, entry, lights, monkeypatch, caplog, name
+) -> None:
+    """Test that a light which never answers doesn't stay busy, nor on, forever."""
+    monkeypatch.setattr("custom_components.lightener.panel.LIGHT_TIMEOUT", 0.05)
+    client = await hass_ws_client(hass)
+    session = await send(client, "session", entity_ids=[f"light.{name}"])
+    await call(hass, name, color_temp_kelvin=6500)
+
+    lights[0].blocker = lights[1].blocker = asyncio.Event()
+    await end(client, session)
+    await asyncio.sleep(0.2)
+
+    assert hass.data[DATA_BUSY] == set()
+    assert "TimeoutError" in caplog.text
+    assert hass.states.get("light.off").state == "off"
+
+
+@pytest.mark.parametrize(
+    ("modes", "requested", "calibration", "sent"),
+    [
+        (
+            (ColorMode.COLOR_TEMP,),
+            {"color_temp_kelvin": 2700},
+            {"color_temp": {"2700": "2550"}},
+            {"color_temp_kelvin": 2550},
+        ),
+        (
+            (ColorMode.RGB,),
+            {"rgb_color": (255, 100, 0)},
+            {"rgb": {"r": {"255": "200"}}},
+            {"rgb_color": (200, 100, 0)},
+        ),
+        # The whites of a light without a color temperature aren't colors.
+        (
+            (ColorMode.RGB,),
+            {"color_temp_kelvin": 2700},
+            {"rgb": {"r": {"255": "200"}}},
+            {"rgb_color": (255, 167, 87)},
+        ),
+    ],
+)
+async def test_save_applies_to_lights_on(
+    hass: HomeAssistant, hass_ws_client, add_lights, modes, requested, calibration, sent
+) -> None:
+    """Test that a light shows its new calibration at once, and nothing else changes."""
+    light = FakeLight("a", *modes)
+    # With it, the Lightener takes whites and colors.
+    other = FakeLight("b", ColorMode.COLOR_TEMP, ColorMode.RGB)
+    await add_lights(light, other)
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        data={"friendly_name": "Test", "entities": {"light.a": {}, "light.b": {}}},
+    )
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await call(hass, "test", brightness=100, **requested)
+    uncalibrated = {k: v for k, v in light.calls[-1].items() if k != "brightness"}
+    calls = len(other.calls)
+    target = {"entry_id": config_entry.entry_id, "entity_id": "light.a"}
+    client = await hass_ws_client(hass)
+
+    response = await send(client, "save", **target, color_calibration=calibration)
+    await hass.async_block_till_done()
+
+    assert response["success"] is True
+    assert sent.items() <= light.calls[-1].items()
+    assert "brightness" not in light.calls[-1]
+    assert len(other.calls) == calls
+    state = hass.states.get("light.test")
+    assert state.attributes["brightness"] == 100
+    if modes == (ColorMode.COLOR_TEMP,):
+        assert state.attributes["color_temp_kelvin"] == 2700
+
+    # The same goes for clearing it, and lights which are off are left alone.
+    await send(
+        client, "save", **target, color_calibration={"rgb": {}, "color_temp": {}}
+    )
+    assert light.calls[-1] == uncalibrated
+    await hass.services.async_call(
+        "light", "turn_off", {"entity_id": "light.test"}, blocking=True
+    )
+    calls = len(light.calls)
+    await send(client, "save", **target, color_calibration=calibration)
+    assert len(light.calls) == calls
+
+
+async def test_save_leaves_busy_lights_alone(
+    hass: HomeAssistant, hass_ws_client, lights
+) -> None:
+    """Test that saving doesn't change what somebody else is measuring."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        data={"friendly_name": "Test", "entities": {"light.on": {}}},
+    )
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    client = await hass_ws_client(hass)
+    session = await send(client, "session", entity_ids=["light.on", "light.gone"])
+    calls = len(lights[0].calls)
+
+    response = await send(
+        client,
+        "save",
+        entry_id=config_entry.entry_id,
+        entity_id="light.on",
+        color_calibration=CALIBRATION,
+    )
+
+    assert response["success"] is True
+    assert len(lights[0].calls) == calls
+    await end(client, session)
+    await hass.async_block_till_done()
+    assert hass.data[DATA_BUSY] == set()
+
+
+async def test_save_survives_a_broken_light(
+    hass: HomeAssistant, hass_ws_client, lights, caplog
+) -> None:
+    """Test that the calibration is saved even if the light doesn't take the color."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        data={"friendly_name": "Test", "entities": {"light.on": {}}},
+    )
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    lights[0].turn_on_error = ValueError("Broken")
+
+    response = await send(
+        await hass_ws_client(hass),
+        "save",
+        entry_id=config_entry.entry_id,
+        entity_id="light.on",
+        color_calibration=CALIBRATION,
+    )
+
+    assert response["result"] == CALIBRATION
+    assert "Could not show the new calibration in `light.on`: Broken" in caplog.text
 
 
 def test_curves_match_the_frontend() -> None:

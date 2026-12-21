@@ -10,6 +10,7 @@ import { Bench, defaultMarker, defaultMarkers } from "./bench.js";
 import {
   buildCalibration,
   capabilities,
+  findCalibration,
   findReversals,
   isUsable,
   plannedKelvins,
@@ -102,6 +103,13 @@ class LightenerCalibrationPanel extends HTMLElement {
     this.shadowRoot.querySelector(selector).focus();
   }
 
+  /** Whether what was read from this reference is still what the target has to look like. */
+  isSameReference({ entity_id: entityId, calibration }) {
+    if (entityId !== this.referenceId) return false;
+    const current = this.describeLight(entityId).calibration;
+    return JSON.stringify(current) === JSON.stringify(calibration);
+  }
+
   endTrip() {
     this.trip?.end();
     this.trip = null;
@@ -124,13 +132,10 @@ class LightenerCalibrationPanel extends HTMLElement {
 
   describeLight(entityId) {
     const state = this.hass.states[entityId];
-    const saved = this.groups
-      .find((group) => group.entry_id === this.entryId)
-      ?.lights.find((light) => light.entity_id === entityId)?.color_calibration;
     return {
       entity_id: entityId,
       name: state?.attributes.friendly_name || entityId,
-      calibration: saved || {},
+      calibration: findCalibration(this.groups, this.entryId, entityId),
       ...capabilities(state),
     };
   }
@@ -185,7 +190,7 @@ class LightenerCalibrationPanel extends HTMLElement {
     const references = this.findReferences();
     const all = [...references.siblings, ...references.others];
     if (!all.includes(this.referenceId)) [this.referenceId] = all;
-    if (!this.trip?.isReady || this.trip.reference.entity_id !== this.referenceId) this.endTrip();
+    if (!this.trip?.isReady || !this.isSameReference(this.trip.reference)) this.endTrip();
 
     const targetSelect = h(
       "select",

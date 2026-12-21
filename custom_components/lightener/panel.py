@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,9 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.components.light import (
     ATTR_COLOR_TEMP_KELVIN,
+    ATTR_EFFECT,
+    DATA_COMPONENT,
+    EFFECT_OFF,
     color_supported,
     color_temp_supported,
     get_supported_color_modes,
@@ -27,12 +31,11 @@ from homeassistant.const import (
     STATE_ON,
 )
 from homeassistant.core import Context, HomeAssistant, State, callback
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.state import async_reproduce_state
 
-from .calibration import COLOR_CALIBRATION_SCHEMA
+from .calibration import COLOR_CALIBRATION_SCHEMA, ColorCalibration
 from .const import CONF_COLOR_CALIBRATION, DATA_BUSY, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,7 +46,9 @@ FRONTEND_PATH = Path(__file__).parent / "frontend"
 
 # The tasks that are putting back the lights that were in use.
 DATA_RESTORING = f"{DOMAIN}_calibration_restoring"
-RESTORE_TIMEOUT = 15
+
+# How long to wait for a light, in seconds. There are up to two calls to restore it.
+LIGHT_TIMEOUT = 10
 
 # Sent to lights which were off, as most of them turn on with the last color they had.
 NEUTRAL_KELVIN = 3000
@@ -150,6 +155,10 @@ async def websocket_save(
     is, and an empty one is removed. Returns the resulting calibration.
     """
 
+    # What the light shows during a calibration is not what was asked of it.
+    if restoring := hass.data[DATA_RESTORING]:
+        await asyncio.wait(set(restoring), timeout=2 * LIGHT_TIMEOUT)
+
     entry = hass.config_entries.async_get_entry(msg["entry_id"])
     entity_id = msg["entity_id"]
 
@@ -164,6 +173,9 @@ async def websocket_save(
             "This light is not controlled by that Lightener anymore",
         )
         return
+
+    # It has to be known before the calibration changes.
+    requested = _get_requested_color(hass, entry.entry_id, entity_id)
 
     entities = entry.data[CONF_ENTITIES]
     current = entities[entity_id].get(CONF_COLOR_CALIBRATION) or {}
@@ -182,7 +194,69 @@ async def websocket_save(
     )
     await hass.config_entries.async_reload(entry.entry_id)
 
+    if requested:
+        await _apply_calibration(
+            hass, entry.entry_id, entity_id, requested, connection.context(msg)
+        )
+
     connection.send_result(msg["id"], calibration)
+
+
+def _get_calibration(
+    hass: HomeAssistant, entry_id: str, entity_id: str
+) -> ColorCalibration | None:
+    """Return the calibration that a Lightener is using for a light."""
+
+    lightener_id = er.async_get(hass).async_get_entity_id(
+        LIGHT_DOMAIN, DOMAIN, entry_id
+    )
+    lightener = lightener_id and hass.data[DATA_COMPONENT].get_entity(lightener_id)
+    return lightener.get_calibration(entity_id) if lightener else None
+
+
+def _get_requested_color(
+    hass: HomeAssistant, entry_id: str, entity_id: str
+) -> dict[str, Any]:
+    """Return the color that was asked of a light, or nothing if it isn't on."""
+
+    calibration = _get_calibration(hass, entry_id, entity_id)
+    state = hass.states.get(entity_id)
+
+    if calibration is None or state is None or state.state != STATE_ON:
+        return {}
+    if entity_id in hass.data[DATA_BUSY]:
+        return {}
+    # Sending a color would stop the effect.
+    if str(state.attributes.get(ATTR_EFFECT)).lower() not in ("none", EFFECT_OFF):
+        return {}
+    return calibration.get_requested(state.attributes)
+
+
+async def _apply_calibration(
+    hass: HomeAssistant,
+    entry_id: str,
+    entity_id: str,
+    requested: dict[str, Any],
+    context: Context,
+) -> None:
+    """Send a color again to a light, now that its calibration has changed."""
+
+    calibration = _get_calibration(hass, entry_id, entity_id)
+
+    # Somebody else may have started to calibrate it meanwhile.
+    if calibration is None or entity_id in hass.data[DATA_BUSY]:
+        return
+
+    await _try(
+        f"show the new calibration in `{entity_id}`",
+        hass.services.async_call(
+            LIGHT_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: entity_id, **calibration.apply(requested)},
+            blocking=True,
+            context=context,
+        ),
+    )
 
 
 @websocket_api.websocket_command(
@@ -214,7 +288,7 @@ async def websocket_session(
     if restoring:
         is_closed = asyncio.Event()
         connection.subscriptions[msg["id"]] = is_closed.set
-        await asyncio.wait(set(restoring), timeout=RESTORE_TIMEOUT)
+        await asyncio.wait(set(restoring), timeout=2 * LIGHT_TIMEOUT)
         if is_closed.is_set():
             return
         del connection.subscriptions[msg["id"]]
@@ -234,11 +308,16 @@ async def websocket_session(
     ]
     context = connection.context(msg)
 
-    async def restore() -> None:
+    async def restore_light(state: State) -> None:
         try:
-            await asyncio.gather(*(_restore(hass, state, context) for state in states))
+            await _restore(hass, state, context)
         finally:
-            busy.difference_update(entity_ids)
+            busy.discard(state.entity_id)
+
+    async def restore() -> None:
+        # There is nothing to restore in the lights that were not available.
+        busy.difference_update(entity_ids - {state.entity_id for state in states})
+        await asyncio.gather(*(restore_light(state) for state in states))
 
     @callback
     def end_session() -> None:
@@ -255,27 +334,45 @@ async def _restore(hass: HomeAssistant, state: State, context: Context) -> None:
 
     entity_id = state.entity_id
     current = hass.states.get(entity_id)
+    action = f"restore `{entity_id}` after calibrating it"
 
-    try:
-        if state.state == STATE_OFF and current and current.state == STATE_ON:
-            modes = get_supported_color_modes(hass, entity_id)
-            if color_supported(modes) or color_temp_supported(modes):
-                await hass.services.async_call(
+    if state.state == STATE_OFF and current and current.state == STATE_ON:
+        modes = get_supported_color_modes(hass, entity_id)
+        if color_supported(modes) or color_temp_supported(modes):
+            await _try(
+                f"reset the color of `{entity_id}`",
+                hass.services.async_call(
                     LIGHT_DOMAIN,
                     SERVICE_TURN_ON,
                     {ATTR_ENTITY_ID: entity_id, ATTR_COLOR_TEMP_KELVIN: NEUTRAL_KELVIN},
                     blocking=True,
                     context=context,
-                )
-            await hass.services.async_call(
+                ),
+            )
+        # Even if that failed: the light must not stay on.
+        await _try(
+            action,
+            hass.services.async_call(
                 LIGHT_DOMAIN,
                 SERVICE_TURN_OFF,
                 {ATTR_ENTITY_ID: entity_id},
                 blocking=True,
                 context=context,
-            )
-            return
+            ),
+        )
+        return
 
-        await async_reproduce_state(hass, state, context=context)
-    except (HomeAssistantError, vol.Invalid) as ex:
-        _LOGGER.error("Could not restore `%s` after calibrating it: %s", entity_id, ex)
+    await _try(action, async_reproduce_state(hass, state, context=context))
+
+
+async def _try(action: str, call: Awaitable[None]) -> None:
+    """Wait for a light, but not forever, and log any failure.
+
+    Integrations can raise anything, and one light must not affect the others.
+    """
+
+    try:
+        async with asyncio.timeout(LIGHT_TIMEOUT):
+            await call
+    except Exception as ex:  # noqa: BLE001
+        _LOGGER.error("Could not %s: %s", action, str(ex) or type(ex).__name__)

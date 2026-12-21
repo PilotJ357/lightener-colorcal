@@ -36,6 +36,16 @@ DEFAULT_MAX_KELVIN = 6500
 
 RGB_CHANNELS = ("r", "g", "b")
 
+# The attribute that defines the color in each color mode.
+COLOR_ATTRIBUTES = {
+    ColorMode.COLOR_TEMP: ATTR_COLOR_TEMP_KELVIN,
+    ColorMode.HS: ATTR_HS_COLOR,
+    ColorMode.XY: ATTR_XY_COLOR,
+    ColorMode.RGB: ATTR_RGB_COLOR,
+    ColorMode.RGBW: ATTR_RGBW_COLOR,
+    ColorMode.RGBWW: ATTR_RGBWW_COLOR,
+}
+
 # How far a light may report from what it was sent and still count as "unchanged".
 # Lights quantize colors, so an exact match can't be expected.
 RGB_TOLERANCE = 3
@@ -246,7 +256,11 @@ class ColorCalibration:
 
         if color_mode == ColorMode.COLOR_TEMP:
             if self._color_temp and (kelvin := attributes.get(ATTR_COLOR_TEMP_KELVIN)):
-                kelvin = self._revert_color_temp(kelvin)
+                kelvin = (
+                    self._last[1]
+                    if self._shows_last(attributes)
+                    else self._color_temp.revert(kelvin)
+                )
                 attributes[ATTR_COLOR_TEMP_KELVIN] = kelvin
                 _set_color(attributes, ATTR_COLOR_TEMP_KELVIN, kelvin)
             return attributes
@@ -254,38 +268,25 @@ class ColorCalibration:
         if (reported := attributes.get(ATTR_RGB_COLOR)) is None:
             return attributes
 
-        kelvin_range = (
-            attributes.get(ATTR_MIN_COLOR_TEMP_KELVIN) or 2000,
-            attributes.get(ATTR_MAX_COLOR_TEMP_KELVIN) or 6500,
-        )
+        kelvin_range = _get_kelvin_range(attributes)
 
-        if self._last is not None:
-            attribute, requested, sent = self._last
-            sent_rgb = _to_rgb(attribute, sent, kelvin_range)
-
-            # Only RGB lights keep the intensity of the color.
-            if color_mode != ColorMode.RGB:
-                sent_rgb, reported = _normalize(sent_rgb), _normalize(reported)
-
-            if all(
-                abs(a - b) <= RGB_TOLERANCE
-                for a, b in zip(sent_rgb, reported, strict=True)
-            ):
-                _set_color(attributes, attribute, requested)
-                rgb = attributes[ATTR_RGB_COLOR]
-                if color_mode == ColorMode.RGBW:
-                    attributes[ATTR_RGBW_COLOR] = (
-                        requested
-                        if attribute == ATTR_RGBW_COLOR
-                        else color_util.color_rgb_to_rgbw(*rgb)
-                    )
-                elif color_mode == ColorMode.RGBWW:
-                    attributes[ATTR_RGBWW_COLOR] = (
-                        requested
-                        if attribute == ATTR_RGBWW_COLOR
-                        else color_util.color_rgb_to_rgbww(*rgb, *kelvin_range)
-                    )
-                return attributes
+        if self._shows_last(attributes):
+            attribute, requested, _ = self._last
+            _set_color(attributes, attribute, requested)
+            rgb = attributes[ATTR_RGB_COLOR]
+            if color_mode == ColorMode.RGBW:
+                attributes[ATTR_RGBW_COLOR] = (
+                    requested
+                    if attribute == ATTR_RGBW_COLOR
+                    else color_util.color_rgb_to_rgbw(*rgb)
+                )
+            elif color_mode == ColorMode.RGBWW:
+                attributes[ATTR_RGBWW_COLOR] = (
+                    requested
+                    if attribute == ATTR_RGBWW_COLOR
+                    else color_util.color_rgb_to_rgbww(*rgb, *kelvin_range)
+                )
+            return attributes
 
         if not self._rgb:
             return attributes
@@ -320,16 +321,48 @@ class ColorCalibration:
 
         return attributes
 
-    def _revert_color_temp(self, kelvin: int) -> int:
-        """Return the color temperature that was requested."""
-        if self._last is not None:
-            attribute, requested, sent = self._last
-            if (
+    def get_requested(self, attributes: Mapping[str, Any]) -> dict[str, Any]:
+        """Return the color attribute that was requested, to apply() it again.
+
+        It isn't always the one of the color mode: lights without a color temperature
+        show whites in their own mode, but the calibration of the whites applies to them.
+        """
+        if self._shows_last(attributes):
+            attribute, requested, _ = self._last
+            return {attribute: requested}
+
+        attribute = COLOR_ATTRIBUTES.get(attributes.get(ATTR_COLOR_MODE))
+        value = self.revert(attributes).get(attribute)
+        return {} if value is None else {attribute: value}
+
+    def _shows_last(self, attributes: Mapping[str, Any]) -> bool:
+        """Whether a light with these attributes shows the last color it was sent."""
+        if self._last is None:
+            return False
+
+        attribute, _, sent = self._last
+        color_mode = attributes.get(ATTR_COLOR_MODE)
+
+        if color_mode == ColorMode.COLOR_TEMP:
+            kelvin = attributes.get(ATTR_COLOR_TEMP_KELVIN)
+            return (
                 attribute == ATTR_COLOR_TEMP_KELVIN
+                and bool(kelvin)
                 and abs(1000000 / sent - 1000000 / kelvin) <= MIRED_TOLERANCE
-            ):
-                return requested
-        return self._color_temp.revert(kelvin)
+            )
+
+        if (reported := attributes.get(ATTR_RGB_COLOR)) is None:
+            return False
+
+        sent_rgb = _to_rgb(attribute, sent, _get_kelvin_range(attributes))
+
+        # Only RGB lights keep the intensity of the color.
+        if color_mode != ColorMode.RGB:
+            sent_rgb, reported = _normalize(sent_rgb), _normalize(reported)
+
+        return all(
+            abs(a - b) <= RGB_TOLERANCE for a, b in zip(sent_rgb, reported, strict=True)
+        )
 
     def _revert_rgb(self, rgb: tuple[float, ...]) -> tuple[int, int, int]:
         """Return the red, green and blue channels without the calibration."""
@@ -337,6 +370,14 @@ class ColorCalibration:
             max(0, min(255, curve.revert(value))) if curve else round(value)
             for curve, value in zip(self._rgb, rgb, strict=True)
         )
+
+
+def _get_kelvin_range(attributes: Mapping[str, Any]) -> tuple[int, int]:
+    """Return the color temperatures that a light supports."""
+    return (
+        attributes.get(ATTR_MIN_COLOR_TEMP_KELVIN) or 2000,
+        attributes.get(ATTR_MAX_COLOR_TEMP_KELVIN) or 6500,
+    )
 
 
 def _normalize(rgb: tuple[float, ...]) -> tuple[float, ...]:

@@ -226,6 +226,12 @@ class LightenerLight(LightGroup):
 
         return {ColorMode.BRIGHTNESS}
 
+    def get_calibration(self, entity_id: str) -> ColorCalibration | None:
+        """Return the calibration in use for one of the controlled lights."""
+        return next(
+            (e.calibration for e in self._entities if e.entity_id == entity_id), None
+        )
+
     def _is_busy(self, entity_id: str) -> bool:
         """Whether a light is being calibrated, so it must be left alone.
 

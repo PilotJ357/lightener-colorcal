@@ -68,6 +68,20 @@ export function capabilities(state) {
   };
 }
 
+/**
+ * What is saved for a light. It may be in several Lighteners, and the given one counts
+ * first. Otherwise any other that corrects it, as that is how the light is seen.
+ */
+export function findCalibration(groups, entryId, entityId) {
+  const savedIn = (group) =>
+    group?.lights.find((light) => light.entity_id === entityId)?.color_calibration;
+  return (
+    savedIn(groups.find((group) => group.entry_id === entryId)) ||
+    groups.map(savedIn).find((saved) => saved && Object.keys(saved).length) ||
+    {}
+  );
+}
+
 /** The color temperatures to measure: the ones the reference light can show. */
 export const plannedKelvins = (reference) =>
   reference.kelvin

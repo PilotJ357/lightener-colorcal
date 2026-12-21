@@ -5,6 +5,7 @@ import {
   buildCalibration,
   calibrate,
   capabilities,
+  findCalibration,
   findReversals,
   isUsable,
   plannedKelvins,
@@ -183,6 +184,24 @@ test("the calibration of the reference light is taken into account", async () =>
   const calibration = buildCalibration(await simulation.run());
   assert.ok(worstKelvin(simulation, calibration, referenceSaved) < 8);
   assert.ok(worstColor(simulation, calibration, referenceSaved) < 0.1);
+});
+
+test("a light corrected by another Lightener counts as calibrated", () => {
+  const [mine, other] = [{ color_temp: { 2700: "2550" } }, { color_temp: { 2700: "2900" } }];
+  const group = (entry_id, lights) => ({
+    entry_id,
+    lights: Object.entries(lights).map(([entity_id, color_calibration]) => ({ entity_id, color_calibration })),
+  });
+  const groups = [
+    group("empty", { "light.a": {} }), group("one", { "light.a": other }),
+    group("two", { "light.a": mine, "light.b": {} }), group("three", { "light.c": {} }),
+  ];
+  assert.deepEqual(findCalibration(groups, "two", "light.a"), mine);
+  assert.deepEqual(findCalibration(groups, "three", "light.a"), other);
+  // Its own Lightener shows it as it is.
+  assert.deepEqual(findCalibration(groups, "empty", "light.a"), {});
+  assert.deepEqual(findCalibration(groups, "three", "light.b"), {});
+  assert.deepEqual(findCalibration(groups, "three", "light.unknown"), {});
 });
 
 test("measuring again starts from the saved calibration", async () => {

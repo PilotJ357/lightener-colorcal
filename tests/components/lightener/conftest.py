@@ -107,6 +107,7 @@ class FakeLight(LightEntity):
         self._attr_supported_color_modes = set(color_modes)
         self._attr_color_mode = color_modes[0]
         self.calls: list[dict] = []
+        self.turn_on_error: Exception | None = None
         self.fail_turn_off = False
         self.blocker: asyncio.Event | None = None
 
@@ -114,6 +115,8 @@ class FakeLight(LightEntity):
         """Turn on and store the received attributes."""
         if self.blocker:
             await self.blocker.wait()
+        if self.turn_on_error:
+            raise self.turn_on_error
         self.calls.append(kwargs)
         self._attr_is_on = True
         for attribute, value in kwargs.items():
