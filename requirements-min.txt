@@ -1,0 +1,5 @@
+# The oldest Home Assistant we support (2025.10.1), tested in CI. Keep in sync with hacs.json.
+pytest_homeassistant_custom_component==0.13.286
+
+# The aiodns version used by that Home Assistant is broken with pycares 5.
+pycares<5

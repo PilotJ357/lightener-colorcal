@@ -1,9 +1,9 @@
 colorlog>=6.9.0
-homeassistant==2025.10.1
 pip>=25.2
 ruff==0.14.0
 
-# For tests
-pytest==8.4.2
-pytest-asyncio==1.2.0
-pytest_homeassistant_custom_component==0.13.286
+# For tests. It pins the matching versions of Home Assistant (2026.10.4) and pytest.
+pytest_homeassistant_custom_component==0.13.375
+
+# The version that Home Assistant pins. Its test fixtures don't work with 10.0.0.
+habluetooth==7.1.2

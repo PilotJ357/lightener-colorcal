@@ -35,7 +35,16 @@ Lightener makes this magic possible.
 
 ### Using HACS (recommended)
 
-Simply search for `Lightener` in HACS and easily install it.
+This fork is not in the default HACS list: searching for `Lightener` there finds the [original one](https://github.com/fredck/lightener), without color calibration. Instead, add this repository:
+
+1. In HACS, open the three dots menu and select "Custom repositories".
+2. Enter `https://github.com/PilotJ357/lightener-colorcal`, with the type "Integration".
+3. Search for `Lightener`, pick the one from this repository and download it.
+4. Restart Home Assistant.
+
+Both versions use the same `lightener` domain, so you can't have them installed at the same time.
+
+Home Assistant 2025.10.1 or newer is required.
 
 ### Manual
 
@@ -94,6 +103,91 @@ The configuration of On/Off Lights is similar to dimmable lights. The difference
 
 For example, if an On/Off Light is configured with "20:0, 50:30, 100:0," it will be set to off when the Lightener is in the brightness range of 0-20% or when it reaches 100%. Between 21-99%, the light will be on.
 
+### Color Calibration
+
+Different lights may show the same color in different ways. Lightener can correct that: it keeps reporting the color you asked for, but sends each light the one that looks like it.
+
+The corrections come from the calibration panel, which measures them. You can also [write them by hand](#calibration-format).
+
+#### The calibration panel
+
+Open "Light calibration" in the sidebar **on your phone** (only administrators see it). It compares two lights with the camera, one that is right (the reference) and one that should look like it (the target), and changes the target until they match.
+
+If the lights are **in different places**:
+
+1. Pick both lights and open the camera. Make each room as dark as you can.
+2. At the reference, put a white sheet of paper in its light, fill the picture with it, and lean the phone on something. "Read this light" takes a minute or two.
+3. Walk to the target with the same sheet of paper, and do the same there. Don't leave the page or turn off the screen on the way.
+4. Check the results, and save them. The reference is still good for more targets: pick the next one and walk on.
+
+If they are **side by side**:
+
+1. Point both lamps at the same white wall or sheet of paper, without overlapping, and make the room as dark as you can.
+2. Lean the phone on something, so it doesn't move.
+3. Pick the lights, open the camera and drag each ring to the light of its lamp.
+4. Wait a few minutes, check the results, and save them.
+
+Good to know:
+
+- **It needs HTTPS.** Browsers don't give the camera to pages with an `http://` address, except for `localhost`. Use [Home Assistant Cloud or your own domain with a certificate](https://www.home-assistant.io/docs/configuration/remote/). Without it, the panel only shows what is saved.
+- **Everything is measured.** Only the proportions of red, green and blue count, so the automatic exposure of the phone doesn't matter. What can't be measured, because it is overexposed, too dark or out of the range of the light, is left out with the reason, not guessed. Every row of the results opens to show its readings.
+- **Lights in different places need a camera that can lock its white balance**, as the panel compares pictures of different moments. Chrome on Android and Safari on iPhone have the option, but not every phone does. The panel tests the lock at every light, and stops if it doesn't hold. With both lights in the same picture, the white balance doesn't matter either, so any phone works.
+- **Use the same sheet of paper at every light.** The panel can't tell the color of the light from the color of what it falls on.
+- **Kelvin can't fix a tint.** If a light is pinker or greener than the other one, its Kelvin curve can't correct it. The results say by how much.
+- **Lights with different LEDs** can't match in every color. Two colors that aren't used for the curves check that at the end.
+- The lights go back to how they were when it ends, even if the phone loses its connection. Lights that were off are left off, but they forget the color they had before.
+- Lighteners leave these lights alone meanwhile, whatever asks for it. Pause what controls them directly, or changes any other light of the room, such as Adaptive Lighting. If one of the lights that must stay off turns on, the panel says which one.
+- Whites and colors are saved separately: measuring one again keeps the other.
+- Lights set up in `configuration.yaml` aren't in the panel, as it can't save to that file.
+
+#### Calibration format
+
+If you already know how a light deviates, use the optional "Color calibration (JSON)" field of its configuration. The panel saves the same format, and shows it to copy it:
+
+```json
+{
+  "color_temp": { "2700": "2550", "6500": "6350" },
+  "rgb": {
+    "r": { "0": "0", "255": "242" },
+    "b": { "0": "0", "128": "115", "255": "230" }
+  }
+}
+```
+
+Every entry means "when this value is requested: send this one to the light". Values between the entries are calculated, as with brightness. Everything is optional, so include only what you need.
+
+- **`color_temp`**: color temperatures in Kelvin, from 1000 to 20000. Unless you define entries that reach them, 1800 and 6500 stay as they are. Beyond the first and last entries, their correction is kept.
+- **`rgb`**: the red (`r`), green (`g`) and blue (`b`) channels, from 0 to 255. Unless you define them, 0 and 255 stay as they are.
+
+In the example, when the room is set to 2700K, the light is sent 2550K. The Lightener light itself still reports 2700K.
+
+Good to know:
+
+- The `rgb` correction works with all kinds of color lights. For RGBW and RGBWW lights, the white channels are not corrected.
+- It only changes the color, not the brightness, in lights which use hue/saturation or xy colors (most Zigbee and Hue lights). Use the brightness mapping for that.
+- `color_temp` and `rgb` are independent: `rgb` is not applied when setting a color temperature.
+
+When using `configuration.yaml`, the calibration goes next to the brightness mapping:
+
+```yaml
+light:
+  - platform: lightener
+    lights:
+      living_room:
+        friendly_name: "Living Room"
+        entities:
+          light.ceiling: # Brightness only
+            60: 0
+          light.sofa_lamp: # Brightness and color calibration
+            brightness:
+              20: 0
+              60: 100
+            color_calibration:
+              color_temp:
+                2700: 2550
+                6500: 6350
+```
+
 ### Tips
 
 - A light doesn't have to always go to 100%. If you don't want it to exceed, for example, 80%, you can configure it with `100:80`.
@@ -104,6 +198,6 @@ For example, if an On/Off Light is configured with "20:0, 50:30, 100:0," it will
 Have fun!
 
 [hacs]: https://github.com/hacs/integration
-[hacsbadge]: https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=for-the-badge
+[hacsbadge]: https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=for-the-badge
 [releases-shield]: https://img.shields.io/github/release/PilotJ357/lightener-colorcal.svg?style=for-the-badge
 [releases]: https://github.com/PilotJ357/lightener-colorcal/releases

@@ -1,10 +1,18 @@
 {
   "domain": "lightener",
   "name": "Lightener",
+  "after_dependencies": [
+    "frontend",
+    "panel_custom"
+  ],
   "codeowners": [
     "@PilotJ357"
   ],
   "config_flow": true,
+  "dependencies": [
+    "http",
+    "websocket_api"
+  ],
   "documentation": "https://github.com/PilotJ357/lightener-colorcal#readme",
   "integration_type": "device",
   "iot_class": "local_push",

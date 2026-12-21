@@ -59,6 +59,11 @@ jobs:
         run: |
           cd "${GITHUB_WORKSPACE}/custom_components/lightener"
           zip lightener.zip -r ./ -x '*__pycache__*'
+
+          # Without its files, the calibration panel is just an empty page.
+          for FILE in frontend/*.js; do
+            unzip -Z1 lightener.zip | grep -Fxq "${FILE}" || { echo "::error::${FILE} is missing"; exit 1; }
+          done
           sha256sum lightener.zip | tee -a "${GITHUB_STEP_SUMMARY}"
 
       # Signed provenance: who built the ZIP, from which commit and workflow.

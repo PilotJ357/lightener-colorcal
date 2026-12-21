@@ -9,6 +9,7 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_BRIGHTNESS, CONF_ENTITIES, CONF_FRIENDLY_NAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowHandler, FlowResult
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_registry import (
     async_entries_for_config_entry,
     async_get,
@@ -16,6 +17,7 @@ from homeassistant.helpers.entity_registry import (
 from homeassistant.helpers.selector import selector
 from homeassistant.util.color import brightness_to_value
 
+from .calibration import COLOR_CALIBRATION_SCHEMA
 from .const import CONF_COLOR_CALIBRATION, DOMAIN, TYPE_DIMMABLE, TYPE_ONOFF
 from .util import get_light_type
 
@@ -231,35 +233,10 @@ class LightenerFlow:
                 color_cal_input = user_input.get("color_calibration", "").strip()
                 if color_cal_input:
                     try:
-                        color_cal_data = json.loads(color_cal_input)
-                        if not isinstance(color_cal_data, dict):
-                            raise ValueError("Must be a JSON object")  # noqa: TRY004 - caught below as a form validation error
-                        # Validate structure
-                        for key in color_cal_data:
-                            if key not in ("color_temp", "rgb"):
-                                errors["color_calibration"] = (
-                                    "invalid_color_calibration"
-                                )
-                                placeholders["error_detail"] = f"Unknown key: {key}"
-                                break
-                        if "rgb" in color_cal_data and not errors:
-                            rgb = color_cal_data["rgb"]
-                            if not isinstance(rgb, dict):
-                                errors["color_calibration"] = (
-                                    "invalid_color_calibration"
-                                )
-                                placeholders["error_detail"] = "rgb must be an object"
-                            else:
-                                for ch in rgb:
-                                    if ch not in ("r", "g", "b"):
-                                        errors["color_calibration"] = (
-                                            "invalid_color_calibration"
-                                        )
-                                        placeholders["error_detail"] = (
-                                            f"Unknown RGB channel: {ch}"
-                                        )
-                                        break
-                    except (json.JSONDecodeError, ValueError) as ex:
+                        color_cal_data = COLOR_CALIBRATION_SCHEMA(
+                            json.loads(color_cal_input)
+                        )
+                    except (ValueError, vol.Invalid) as ex:
                         errors["color_calibration"] = "invalid_color_calibration"
                         placeholders["error_detail"] = str(ex)
 
@@ -278,23 +255,33 @@ class LightenerFlow:
 
         light = self.local_data["current_light"]
         state = self.flow_handler.hass.states.get(light)
-        placeholders["light_name"] = state.name
+
+        # The light may not exist anymore.
+        placeholders["light_name"] = state.name if state else light
         placeholders["color_calibration_example"] = COLOR_CALIBRATION_EXAMPLE
 
-        light_type = get_light_type(hass=self.flow_handler.hass, entity_id=light)
+        try:
+            light_type = get_light_type(hass=self.flow_handler.hass, entity_id=light)
+        except HomeAssistantError:
+            light_type = None
 
         # Placeholder for the current brightness value (in percentage).
-        current_brightness = (
-            state.attributes.get("brightness", 0)
-            if light_type == TYPE_DIMMABLE
-            else 255 if light_type == TYPE_ONOFF and state.state == "on" else 0
-        )
+        current_brightness = None
+        is_on = state is not None and state.state == "on"
+        if light_type == TYPE_DIMMABLE and state is not None:
+            current_brightness = state.attributes.get("brightness")
+        elif light_type == TYPE_ONOFF and is_on:
+            current_brightness = 255
 
-        placeholders["current_brightness"] = (
-            f"{round(brightness_to_value((1, 100), current_brightness))}%"
-            if current_brightness
-            else "?" if state.state == "on" else "off"
-        )
+        if current_brightness:
+            current_brightness = round(
+                brightness_to_value((1, 100), current_brightness)
+            )
+            placeholders["current_brightness"] = f"{current_brightness}%"
+        else:
+            placeholders["current_brightness"] = (
+                "?" if is_on or state is None else "off"
+            )
 
         if user_input is None:
             # Load the previously configured data.
@@ -312,7 +299,7 @@ class LightenerFlow:
                 if color_cal_saved:
                     color_calibration = json.dumps(color_cal_saved, indent=2)
         else:
-            brightness = user_input["brightness"]
+            brightness = user_input.get("brightness", "")
             color_calibration = user_input.get("color_calibration", "")
 
         schema = {

@@ -16,7 +16,7 @@ Pull requests are the best way to propose changes to the codebase.
 1. Fork the repo and create your branch from `main`.
 2. If you've changed something, update the documentation.
 3. Make sure your code lints (using `scripts/lint`).
-4. Test you contribution.
+4. Test your contribution (using `pytest`).
 5. Issue that pull request!
 
 ## Any contributions you make will be under the MIT Software License
@@ -55,6 +55,16 @@ if you use Visual Studio Code. With this container you will have a stand alone
 Home Assistant instance running and already configured with the included
 [`configuration.yaml`](./config/configuration.yaml)
 file.
+
+### The calibration panel
+
+The files of the panel are in `custom_components/lightener/frontend`. They are used as they are, with no build step and no dependencies.
+
+```bash
+node --test tests/frontend/*.test.js
+```
+
+The tests run the whole measurement against simulated lights and a simulated phone camera. To use the panel with them, see `tests/frontend/harness.html`.
 
 ## License
 

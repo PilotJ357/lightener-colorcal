@@ -4,23 +4,32 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from math import atan2, cos, degrees, radians, sin
 from types import MappingProxyType
 from typing import Any
 
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from homeassistant.components.group.light import FORWARDED_ATTRIBUTES, LightGroup
+from homeassistant.components.group.util import mean_tuple, reduce_attribute
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_COLOR_TEMP_KELVIN,
+    ATTR_HS_COLOR,
     ATTR_RGB_COLOR,
+    ATTR_RGBW_COLOR,
+    ATTR_RGBWW_COLOR,
     ATTR_TRANSITION,
+    ATTR_XY_COLOR,
     ColorMode,
 )
 from homeassistant.components.light import DOMAIN as LIGHT_DOMAIN
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_ENTITY_ID,
+    CONF_BRIGHTNESS,
     CONF_ENTITIES,
     CONF_FRIENDLY_NAME,
     CONF_LIGHTS,
@@ -28,7 +37,7 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
     STATE_ON,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.config_validation import PLATFORM_SCHEMA
 from homeassistant.helpers.entity import DeviceInfo
@@ -37,18 +46,41 @@ from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.util.color import value_to_brightness
 
 from . import async_migrate_data, async_migrate_entry
-from .const import CONF_COLOR_CALIBRATION, DOMAIN, TYPE_ONOFF
-from .util import get_light_type
+from .calibration import COLOR_CALIBRATION_SCHEMA, ColorCalibration
+from .const import CONF_COLOR_CALIBRATION, DATA_BUSY, DOMAIN, TYPE_ONOFF
+from .util import get_light_type, scale_ranged_value_to_int_range
 
 _LOGGER = logging.getLogger(__name__)
 
-ENTITY_SCHEMA = vol.All(
+# The mode to report when the controlled lights don't tell theirs.
+FALLBACK_COLOR_MODES = (
+    ColorMode.BRIGHTNESS,
+    ColorMode.COLOR_TEMP,
+    ColorMode.HS,
+    ColorMode.XY,
+    ColorMode.RGB,
+    ColorMode.RGBW,
+    ColorMode.RGBWW,
+)
+
+BRIGHTNESS_SCHEMA = vol.All(
     vol.DefaultTo({1: 1, 100: 100}),
     {
         vol.All(vol.Coerce(int), vol.Range(min=1, max=100)): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=100)
         )
     },
+)
+
+# Either just the brightness mapping or, to also calibrate colors, the full format.
+ENTITY_SCHEMA = vol.Any(
+    BRIGHTNESS_SCHEMA,
+    vol.Schema(
+        {
+            vol.Optional(CONF_BRIGHTNESS, default=dict): BRIGHTNESS_SCHEMA,
+            vol.Required(CONF_COLOR_CALIBRATION): COLOR_CALIBRATION_SCHEMA,
+        }
+    ),
 )
 
 LIGHT_SCHEMA = vol.Schema(
@@ -89,6 +121,12 @@ async def async_setup_platform(
 
     for object_id, entity_config in config[CONF_LIGHTS].items():
         data = await async_migrate_data(entity_config, 1)
+
+        # Entities using the full format don't need any migration.
+        for entity_id, config_data in entity_config[CONF_ENTITIES].items():
+            if config_data and CONF_COLOR_CALIBRATION in config_data:
+                data[CONF_ENTITIES][entity_id] = config_data
+
         data["entity_id"] = object_id
 
         lights.append(LightenerLight(hass, data))
@@ -99,8 +137,12 @@ async def async_setup_platform(
 class LightenerLight(LightGroup):
     """Represents a Lightener light."""
 
-    _is_frozen = False
+    _attr_icon = "mdi:lightbulb-group"
+
+    # The number of service calls in progress. They may overlap.
+    _frozen_count = 0
     _prefered_brightness = None
+    _turn_on_context_id = None
 
     def __init__(
         self,
@@ -143,52 +185,74 @@ class LightenerLight(LightGroup):
             config_data[CONF_FRIENDLY_NAME],
         )
 
+    @contextmanager
+    def _freeze(self) -> Iterator[None]:
+        """Ignore the updates of the controlled lights while we are changing them."""
+        self._frozen_count += 1
+        try:
+            yield
+        finally:
+            self._frozen_count -= 1
+
     @property
-    def color_mode(self) -> str:
+    def color_mode(self) -> ColorMode | None:
         """Return the color mode of the light."""
 
         if not self.is_on:
             return None
 
-        # If the controlled lights are on/off only, we force the color mode to BRIGHTNESS
-        # since Lightner always support it.
-        if self._attr_color_mode == ColorMode.ONOFF:
-            return ColorMode.BRIGHTNESS
+        supported = self.supported_color_modes
 
-        # The group may calculate the color mode as UNKNOWN if any of the controlled lights is UNKNOWN.
-        # We don't want that, so we force it to BRIGHTNESS.
-        if self._attr_color_mode == ColorMode.UNKNOWN:
-            return ColorMode.BRIGHTNESS
+        if self._attr_color_mode in supported:
+            return self._attr_color_mode
 
-        return self._attr_color_mode
+        # The group reports ONOFF or UNKNOWN depending on the controlled lights. We always
+        # support brightness, and Home Assistant only accepts one of the supported modes.
+        return next(mode for mode in FALLBACK_COLOR_MODES if mode in supported)
 
     @property
-    def supported_color_modes(self) -> set[str] | None:
+    def supported_color_modes(self) -> set[ColorMode]:
         """Flag supported color modes."""
 
-        color_modes = super().supported_color_modes or set()
-
         # We support BRIGHNESS if the controlled lights are not on/off only.
-        color_modes.discard(ColorMode.ONOFF)
+        color_modes = set(super().supported_color_modes or ()) - {ColorMode.ONOFF}
 
-        if len(color_modes) == 0:
-            # As a minimum, we support the current color mode, or default to BRIGHTNESS.
-            if (
-                self.color_mode
-                and self.color_mode != ColorMode.UNKNOWN
-                and self.color_mode != ColorMode.ONOFF
-            ):
-                color_modes.add(self.color_mode)
-            else:
-                color_modes.add(ColorMode.BRIGHTNESS)
+        if color_modes:
+            return color_modes
 
-        return color_modes
+        # As a minimum, we support the current color mode, or default to BRIGHTNESS.
+        if self.is_on and self._attr_color_mode in FALLBACK_COLOR_MODES:
+            return {self._attr_color_mode}
+
+        return {ColorMode.BRIGHTNESS}
+
+    def get_calibration(self, entity_id: str) -> ColorCalibration | None:
+        """Return the calibration in use for one of the controlled lights."""
+        return next(
+            (e.calibration for e in self._entities if e.entity_id == entity_id), None
+        )
+
+    def _is_busy(self, entity_id: str) -> bool:
+        """Whether a light is being calibrated, so it must be left alone.
+
+        The panel controls the lights directly. Anything that comes through the Lightener
+        at that time, like Adaptive Lighting, would change what is being measured.
+        """
+        return entity_id in self.hass.data.get(DATA_BUSY, ())
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Forward the turn_on command to all controlled lights."""
 
         # This is basically a copy of LightGroup::async_turn_on but it has been changed
         # so we can pass different brightness to each light.
+
+        entities = [e for e in self._entities if not self._is_busy(e.entity_id)]
+
+        if self._entities and not entities:
+            _LOGGER.info(
+                "Ignored turning on `%s`: it is being calibrated", self.entity_id
+            )
+            return
 
         # List all attributes we want to forward.
         data = {
@@ -216,7 +280,9 @@ class LightenerLight(LightGroup):
             brightness,
         )
 
-        self._is_frozen = True
+        # Updates from the controlled lights may replace the context while we're waiting.
+        context = self._context
+        self._turn_on_context_id = context.id if context else None
 
         async def _safe_service_call(
             entity: LightenerControlledLight, service: str, entity_data: dict
@@ -228,7 +294,7 @@ class LightenerLight(LightGroup):
                     service,
                     entity_data,
                     blocking=True,
-                    context=self._context,
+                    context=context,
                 )
                 _LOGGER.debug(
                     "Service `%s` called for `%s` (%s) with `%s`",
@@ -247,78 +313,82 @@ class LightenerLight(LightGroup):
                     entity_data,
                 )
 
-        async with asyncio.TaskGroup() as group:
-            for entity in self._entities:
-                service = SERVICE_TURN_ON
-                entity_brightness = None
+        try:
+            with self._freeze():
+                async with asyncio.TaskGroup() as group:
+                    for entity in entities:
+                        service = SERVICE_TURN_ON
+                        entity_brightness = None
 
-                # If the brightness is being set in the lightener, translate it to the entity level.
-                if brightness is not None:
-                    entity_brightness = entity.translate_brightness(brightness)
+                        # If the brightness is being set in the lightener, translate it to the entity level.
+                        if brightness is not None:
+                            entity_brightness = entity.translate_brightness(brightness)
 
-                # If the light brightness level is zero, we turn it off instead.
-                if entity_brightness == 0:
-                    service = SERVICE_TURN_OFF
-                    entity_data = {}
+                        # If the light brightness level is zero, we turn it off instead.
+                        if entity_brightness == 0:
+                            service = SERVICE_TURN_OFF
+                            entity_data = {}
 
-                    # "Transition" is the only additional data allowed with the turn_off service.
-                    if ATTR_TRANSITION in data:
-                        entity_data[ATTR_TRANSITION] = data[ATTR_TRANSITION]
-                else:
-                    # Make a copy of the data being sent to the lightener call so we can modify it.
-                    entity_data = data.copy()
+                            # "Transition" is the only additional data allowed with the turn_off service.
+                            if ATTR_TRANSITION in data:
+                                entity_data[ATTR_TRANSITION] = data[ATTR_TRANSITION]
+                        else:
+                            # This makes a copy of the data, so we can modify it.
+                            entity_data = entity.calibration.apply(data)
 
-                    # Set the translated brightness level.
-                    if brightness is not None:
-                        entity_data[ATTR_BRIGHTNESS] = entity_brightness
+                            # Set the translated brightness level.
+                            if brightness is not None:
+                                entity_data[ATTR_BRIGHTNESS] = entity_brightness
 
-                    # Apply per-entity color calibration.
-                    if ATTR_COLOR_TEMP_KELVIN in entity_data:
-                        entity_data[ATTR_COLOR_TEMP_KELVIN] = (
-                            entity.translate_color_temp(
-                                entity_data[ATTR_COLOR_TEMP_KELVIN]
-                            )
+                        # Set the proper entity ID.
+                        entity_data[ATTR_ENTITY_ID] = entity.entity_id
+
+                        # Submit the service call concurrently, guarded to avoid cancelling siblings on failure.
+                        group.create_task(
+                            _safe_service_call(entity, service, entity_data)
                         )
-                    if "color_temp" in entity_data:
-                        # Convert mireds to kelvin, calibrate, convert back.
-                        kelvin = 1000000 / entity_data["color_temp"]
-                        calibrated_kelvin = entity.translate_color_temp(kelvin)
-                        entity_data["color_temp"] = round(1000000 / calibrated_kelvin)
-                    if ATTR_RGB_COLOR in entity_data:
-                        entity_data[ATTR_RGB_COLOR] = entity.translate_rgb(
-                            *entity_data[ATTR_RGB_COLOR]
-                        )
-
-                # Set the proper entity ID.
-                entity_data[ATTR_ENTITY_ID] = entity.entity_id
-
-                # Submit the service call concurrently, guarded to avoid cancelling siblings on failure.
-                group.create_task(_safe_service_call(entity, service, entity_data))
-
-        self._is_frozen = False
-
-        # Define a coroutine as a ha task.
-        async def _async_refresh() -> None:
-            """Turn on all lights controlled by this Lightener."""
-            self.async_update_group_state()
-            self.async_write_ha_state()
-
-        # Schedule the task to run.
-        self.hass.async_create_task(
-            _async_refresh(), name="Lightener [turn_on refresh]"
-        )
+        finally:
+            # Catch up with the controlled lights, even if we got cancelled.
+            self._refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off all lights controlled by this Lightener."""
-        self._is_frozen = True
 
-        self._prefered_brightness = self._attr_brightness
+        entity_ids = [e for e in self._entity_ids if not self._is_busy(e)]
 
-        await super().async_turn_off(**kwargs)
+        if self._entity_ids and not entity_ids:
+            _LOGGER.info(
+                "Ignored turning off `%s`: it is being calibrated", self.entity_id
+            )
+            return
 
-        _LOGGER.debug("[Turn Off] Turned off `%s`", self.entity_id)
+        # There is no brightness to remember if it is already off.
+        if self._attr_brightness is not None:
+            self._prefered_brightness = self._attr_brightness
 
-        self._is_frozen = False
+        try:
+            with self._freeze():
+                # As LightGroup does, but only for the lights which are not busy.
+                data = {ATTR_ENTITY_ID: entity_ids}
+                if ATTR_TRANSITION in kwargs:
+                    data[ATTR_TRANSITION] = kwargs[ATTR_TRANSITION]
+
+                await self.hass.services.async_call(
+                    LIGHT_DOMAIN,
+                    SERVICE_TURN_OFF,
+                    data,
+                    blocking=True,
+                    context=self._context,
+                )
+
+            _LOGGER.debug("[Turn Off] Turned off `%s`", self.entity_id)
+        finally:
+            # Catch up with the controlled lights, even if any of them failed.
+            self._refresh()
+
+    @callback
+    def _refresh(self) -> None:
+        """Update the state from the controlled lights and write it."""
         self.async_update_group_state()
         self.async_write_ha_state()
 
@@ -334,17 +404,30 @@ class LightenerLight(LightGroup):
     def async_update_group_state(self) -> None:
         """Update the Lightener state based on the controlled entities."""
 
-        if self._is_frozen:
+        if self._frozen_count:
             return
 
         was_off = not self.is_on
         current_brightness = self._attr_brightness
 
-        # Flag is this update is caused by this Lightener when calling turn_on.
-        is_lightener_change = False
-
         # Let the Group integration make its magic, which includes recalculating the brightness.
         super().async_update_group_state()
+        self._update_calibrated_colors()
+
+        # Flag if this update is caused by this Lightener when calling turn_on, which is
+        # the case if the most recent change among the controlled lights comes from it.
+        # `self._context` is of no help, as the group copies it from the controlled lights.
+        states = [
+            state
+            for entity_id in self._entity_ids
+            if (state := self.hass.states.get(entity_id)) is not None
+        ]
+        is_lightener_change = (
+            self._turn_on_context_id is not None
+            and bool(states)
+            and max(states, key=lambda state: state.last_updated).context.id
+            == self._turn_on_context_id
+        )
 
         common_level: set = None
 
@@ -352,43 +435,25 @@ class LightenerLight(LightGroup):
             # Calculates the brighteness by checking if the current levels in al controlled lights
             # preciselly match one of the possible values for this lightener.
             levels = []
-            for entity_id in self._entity_ids:
-                state = self.hass.states.get(entity_id)
+            for entity in self._entities:
+                state = self.hass.states.get(entity.entity_id)
 
                 # State may return None if the entity is not available, so we ignore it.
-                if state is not None:
-                    for entity in self._entities:
-                        if entity.entity_id == state.entity_id:
-                            # Check if the entity state change is caused by this Lightener.
-                            is_lightener_change = (
-                                True
-                                if is_lightener_change
-                                else (
-                                    state.context
-                                    and self._context
-                                    and state.context.id == self._context.id
-                                )
-                            )
+                if state is None:
+                    continue
 
-                            if state.state == STATE_ON:
-                                entity_brightness = state.attributes.get(
-                                    ATTR_BRIGHTNESS, 255
-                                )
-                            else:
-                                entity_brightness = 0
+                if state.state == STATE_ON:
+                    entity_brightness = state.attributes.get(ATTR_BRIGHTNESS, 255)
+                else:
+                    entity_brightness = 0
 
-                            _LOGGER.debug(
-                                "Current brightness of `%s` is `%s`",
-                                entity.entity_id,
-                                entity_brightness,
-                            )
+                _LOGGER.debug(
+                    "Current brightness of `%s` is `%s`",
+                    entity.entity_id,
+                    entity_brightness,
+                )
 
-                            if entity_brightness is not None:
-                                levels.append(
-                                    entity.translate_brightness_back(entity_brightness)
-                                )
-                            else:
-                                levels.append([])
+                levels.append(entity.translate_brightness_back(entity_brightness))
 
             if levels:
                 # If the current lightener level is not present in the possible levels of the controlled lights.
@@ -405,7 +470,9 @@ class LightenerLight(LightGroup):
             self._attr_brightness = (
                 self._prefered_brightness
                 if is_lightener_change
-                else current_brightness if self.is_on or was_off else None
+                else current_brightness
+                if self.is_on or was_off
+                else None
             )
 
         _LOGGER.debug(
@@ -415,10 +482,45 @@ class LightenerLight(LightGroup):
         )
 
     @callback
+    def _update_calibrated_colors(self) -> None:
+        """Report the colors that were requested, not the ones the lights were sent.
+
+        Otherwise the calibration is applied again every time the reported color is
+        sent back to the Lightener, which is what scenes do.
+        """
+
+        if not any(entity.calibration.is_active for entity in self._entities):
+            return
+
+        states = [
+            State(
+                state.entity_id,
+                state.state,
+                entity.calibration.revert(state.attributes),
+            )
+            for entity in self._entities
+            if (state := self.hass.states.get(entity.entity_id)) is not None
+            and state.state == STATE_ON
+        ]
+
+        self._attr_color_temp_kelvin = reduce_attribute(states, ATTR_COLOR_TEMP_KELVIN)
+        self._attr_hs_color = reduce_attribute(states, ATTR_HS_COLOR, reduce=mean_hs)
+        self._attr_xy_color = reduce_attribute(states, ATTR_XY_COLOR, reduce=mean_tuple)
+        self._attr_rgb_color = reduce_attribute(
+            states, ATTR_RGB_COLOR, reduce=mean_tuple
+        )
+        self._attr_rgbw_color = reduce_attribute(
+            states, ATTR_RGBW_COLOR, reduce=mean_tuple
+        )
+        self._attr_rgbww_color = reduce_attribute(
+            states, ATTR_RGBWW_COLOR, reduce=mean_tuple
+        )
+
+    @callback
     def async_write_ha_state(self) -> None:
         """Write the state to the state machine."""
 
-        if self._is_frozen:
+        if self._frozen_count:
             return
 
         _LOGGER.debug(
@@ -456,21 +558,9 @@ class LightenerControlledLight:
             self.to_lightener_levels
         )
 
-        # Build color calibration maps from config.
-        color_cal = config.get(CONF_COLOR_CALIBRATION, {})
-
-        # Color temperature map: requested Kelvin → corrected Kelvin
-        self.color_temp_map = create_value_map(
-            color_cal.get("color_temp", {}),
-            default_min=1800,
-            default_max=6500,
+        self.calibration = ColorCalibration(
+            entity_id, config.get(CONF_COLOR_CALIBRATION)
         )
-
-        # Per-channel RGB maps: requested 0-255 → corrected 0-255
-        rgb_cal = color_cal.get("rgb", {})
-        self.rgb_r_map = create_value_map(rgb_cal.get("r", {}))
-        self.rgb_g_map = create_value_map(rgb_cal.get("g", {}))
-        self.rgb_b_map = create_value_map(rgb_cal.get("b", {}))
 
     @property
     def type(self) -> str | None:
@@ -503,25 +593,6 @@ class LightenerControlledLight:
             return self.to_lightener_levels_on_off[int(brightness)]
 
         return levels
-
-    def translate_color_temp(self, kelvin: int) -> int:
-        """Translate a requested color temperature to the calibrated value for this light."""
-        if self.color_temp_map is None:
-            return kelvin
-        kelvin = int(kelvin)
-        # Clamp to map range
-        kelvin = max(min(kelvin, max(self.color_temp_map)), min(self.color_temp_map))
-        return self.color_temp_map.get(kelvin, kelvin)
-
-    def translate_rgb(self, r: int, g: int, b: int) -> tuple[int, int, int]:
-        """Translate requested RGB values to calibrated values for this light."""
-        if self.rgb_r_map is not None:
-            r = self.rgb_r_map.get(max(0, min(255, int(r))), r)
-        if self.rgb_g_map is not None:
-            g = self.rgb_g_map.get(max(0, min(255, int(g))), g)
-        if self.rgb_b_map is not None:
-            b = self.rgb_b_map.get(max(0, min(255, int(b))), b)
-        return (r, g, b)
 
 
 def translate_config_to_brightness(config: dict) -> dict:
@@ -623,55 +694,10 @@ def create_reverse_brightness_map_on_off(reverse_map: dict) -> dict:
     return reverse_map_on_off
 
 
-def create_value_map(
-    config: dict, default_min: int = 0, default_max: int = 255
-) -> dict | None:
-    """Create a mapping from input values to output values with linear interpolation.
+def mean_hs(*colors: tuple[float, float]) -> tuple[float, float]:
+    """Return the mean of hs colors. The hue is an angle: 350 and 10 average to 0."""
 
-    Config is a dict of string pairs {"input": "output", ...}.
-    Returns None if config is empty.
-    Returns a dict mapping every integer in [default_min, default_max] to its interpolated output.
-    """
-    if not config:
-        return None
+    hues, saturations = zip(*colors, strict=True)
+    hue = atan2(sum(sin(radians(h)) for h in hues), sum(cos(radians(h)) for h in hues))
 
-    # Convert string keys/values to int pairs
-    points = {int(k): int(v) for k, v in config.items()}
-
-    # Ensure endpoints exist
-    points.setdefault(default_min, default_min)
-    points.setdefault(default_max, default_max)
-
-    # Sort by input value
-    sorted_points = sorted(points.items())
-
-    # Build full map via interpolation
-    value_map = {}
-    for i in range(len(sorted_points)):
-        if i == 0:
-            value_map[sorted_points[0][0]] = sorted_points[0][1]
-            continue
-        start_in, start_out = sorted_points[i - 1]
-        end_in, end_out = sorted_points[i]
-        for j in range(start_in, end_in + 1):
-            value_map[j] = scale_ranged_value_to_int_range(
-                (start_in, end_in), (start_out, end_out), j
-            )
-
-    return value_map
-
-
-def scale_ranged_value_to_int_range(
-    source_range: tuple[float, float],
-    target_range: tuple[float, float],
-    value: float,
-) -> int:
-    """Scale a value from one range to another and return an integer."""
-
-    # Unpack the original and target ranges
-    a, b = source_range
-    c, d = target_range
-
-    # Calculate the conversion
-    y = c + ((value - a) * (d - c)) / (b - a)
-    return round(y)
+    return (degrees(hue) % 360, sum(saturations) / len(saturations))
